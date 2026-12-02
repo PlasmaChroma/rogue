@@ -187,21 +187,30 @@ gcc -O2 -DALLSCORES -DSCOREFILE=\"rogue.scr\" -DLOCKFILE=\"rogue.lck\" -o rogue 
 
 ### Windows Build
 
-#### Using Visual Studio
+#### Native Windows window
 
-1. **Install PDCurses**:
-   - Download PDCurses from https://pdcurses.org/
-   - Extract to a directory (e.g., `C:\pdcurses`)
-   - Build PDCurses library following its instructions
+Install Visual Studio 2022 with **Desktop development with C++** and CMake.
+From PowerShell in the repository:
 
-2. **Configure Visual Studio project**:
-   - Open `rogue54.sln` in Visual Studio
-   - Update include/library paths in project settings to point to your PDCurses installation
-   - Ensure PDCurses library is linked (check project properties → Linker → Input)
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+.\build\Release\rogue.exe
+```
 
-3. **Build the solution**: Build → Build Solution (or press F7)
+The game opens a resizable window with an 80×24 grid. Use the arrow keys or
+Rogue's letter commands to move and press `?` for help. The console displays
+scores and supports the shell command. Run from a writable directory for
+the local scoreboard (`rogue.scr`).
 
-**Alternative**: If PDCurses is in a peer directory (`../pdcurses/`), the project may work without modification.
+The Windows build uses the Windows SDK and needs no third-party rendering
+library. [screen.c](windows/screen.c) implements the subset of curses used by
+Rogue and composites its windows into a cell buffer. [display.c](windows/display.c)
+renders that buffer with Win32 GDI. To experiment with graphics, start at
+`draw_cell()`, which receives the glyph, its standout attribute, and the
+destination rectangle. For dungeon-only sprites, pass an explicit map-cell
+attribute through the screen layer so the same glyph can still appear as
+text in menus and messages.
 
 #### Using MinGW/MSYS2
 

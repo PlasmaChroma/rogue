@@ -35,7 +35,9 @@
 #define HAVE_KILLCHAR 1
 #elif defined(_WIN32)
 #define HAVE_CURSES_H
+#ifndef ROGUE_WIN_SCREEN
 #define HAVE_TERM_H
+#endif
 #define HAVE__SPAWNL
 #define HAVE_SYS_TYPES_H
 #define HAVE_PROCESS_H

@@ -265,7 +265,7 @@ md_hasclreol()
 	return(0);
 #endif
     return((clr_eol != NULL) && (*clr_eol != 0));
-#elif defined(__PDCURSES__)
+#elif defined(__PDCURSES__) || defined(ROGUE_WIN_SCREEN)
     return(TRUE);
 #else
     return((CE != NULL) && (*CE != 0));
