@@ -32,7 +32,7 @@ static const struct {
     [ITEM_THROW] = {'t', "Throw", 1},
     [ITEM_ZAP] = {'z', "Zap", 0}
 };
-static void draw_meter(HDC dc, RECT bounds, int baseline, double progress,
+static void draw_meter(HDC dc, RECT bounds, int baseline, double progress, int from_right,
                        COLORREF color, const WCHAR *label)
 {
     SetBkColor(dc, RGB(39, 49, 49));
@@ -42,7 +42,11 @@ static void draw_meter(HDC dc, RECT bounds, int baseline, double progress,
         progress = 1.0;
     if (progress > 0.0) {
         RECT fill = bounds;
-        fill.right = fill.left + (int)((fill.right - fill.left) * progress);
+        int pixels = max(1, (int)((fill.right - fill.left) * progress));
+        if (from_right)
+            fill.left = fill.right - pixels;
+        else
+            fill.right = fill.left + pixels;
         SetBkColor(dc, color);
         ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &fill, NULL, 0, NULL);
     }
@@ -243,10 +247,10 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
     sidebar_text(dc, line, baseline, highlight, details);
     RECT hp = {line.left, line.bottom + 1, line.right, line.bottom + height - 1};
     RECT xp = {hp.left, hp.top + height, hp.right, hp.bottom + height};
-    draw_meter(dc, hp, line.bottom + baseline, hp_fraction,
+    draw_meter(dc, hp, line.bottom + baseline, hp_fraction, FALSE,
                hp_fraction <= 0.25 ? RGB(142, 51, 48) : RGB(32, 105, 72), hp_label);
     draw_meter(dc, xp, line.bottom + height + baseline,
-               xp_needed > 0 ? (double)xp_earned / xp_needed : 1.0,
+               xp_needed > 0 ? (double)xp_earned / xp_needed : 1.0, FALSE,
                RGB(40, 95, 129), xp_label);
 
     {
@@ -256,29 +260,41 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
         RECT bar = {xp.left, xp.top + height, xp.right, xp.bottom + height};
         int marker_height = min(4, max(2, height / 5));
         bar.bottom -= marker_height;
-        if (hunger_state == 0)
+        if (current_view->status.food < 0) {
+            double severity = (double)max(current_view->status.food, STARVATION_LIMIT) / STARVATION_LIMIT;
+            COLORREF tint = RGB(162 + (int)(18 * severity),
+                                74 - (int)(56 * severity),
+                                34 + (int)(14 * severity));
             swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
-                     L"Food %d/%d", current_view->status.food, STOMACHSIZE);
-        else
-            swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
-                     L"Food %d - %S", current_view->status.food, hunger[hunger_state]);
-        // green like the food icon, amber when Hungry, red when Weak/Faint
-        draw_meter(dc, bar, line.bottom + 2 * height + baseline - marker_height / 2, (double)current_view->status.food / STOMACHSIZE,
-                   hunger_state >= 2 ? RGB(142, 51, 48) :
-                   hunger_state == 1 ? RGB(150, 106, 32) : RGB(104, 140, 80), food_label);
-        RECT tick = bar;
-        tick.left += (bar.right - bar.left) * (2 * MORETIME) / STOMACHSIZE;
-        tick.right = tick.left + 1;
-        SetBkColor(dc, RGB(120, 130, 120));
-        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &tick, NULL, 0, NULL);
-        int center = bar.left + (bar.right - bar.left) * SAFE_MEAL_LEVEL / STOMACHSIZE;
-        HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
-        COLORREF previous = SetDCBrushColor(dc, RGB(176, 245, 151));
-        for (int y = 0; y < marker_height; ++y) {
-            RECT stripe = {center - y, bar.bottom + y, center + y + 1, bar.bottom + y + 1};
-            FillRect(dc, &stripe, brush);
+                     L"Food %d/%d - %S", current_view->status.food, STARVATION_LIMIT,
+                     hunger[hunger_state]);
+            draw_meter(dc, bar, line.bottom + 2 * height + baseline - marker_height / 2,
+                       severity, TRUE, tint, food_label);
+        } else {
+            if (hunger_state == 0)
+                swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
+                         L"Food %d/%d", current_view->status.food, STOMACHSIZE);
+            else
+                swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
+                         L"Food %d - %S", current_view->status.food, hunger[hunger_state]);
+            // green like the food icon, amber when Hungry, red when Weak/Faint
+            draw_meter(dc, bar, line.bottom + 2 * height + baseline - marker_height / 2, (double)current_view->status.food / STOMACHSIZE, FALSE,
+                       hunger_state >= 2 ? RGB(142, 51, 48) :
+                       hunger_state == 1 ? RGB(150, 106, 32) : RGB(104, 140, 80), food_label);
+            RECT tick = bar;
+            tick.left += (bar.right - bar.left) * (2 * MORETIME) / STOMACHSIZE;
+            tick.right = tick.left + 1;
+            SetBkColor(dc, RGB(120, 130, 120));
+            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &tick, NULL, 0, NULL);
+            int center = bar.left + (bar.right - bar.left) * SAFE_MEAL_LEVEL / STOMACHSIZE;
+            HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
+            COLORREF previous = SetDCBrushColor(dc, RGB(176, 245, 151));
+            for (int y = 0; y < marker_height; ++y) {
+                RECT stripe = {center - y, bar.bottom + y, center + y + 1, bar.bottom + y + 1};
+                FillRect(dc, &stripe, brush);
+            }
+            SetDCBrushColor(dc, previous);
         }
-        SetDCBrushColor(dc, previous);
     }
 
     OffsetRect(&line, 0, 4 * height);

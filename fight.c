@@ -254,11 +254,11 @@ fight(coord *mp, THING *weap, bool thrown)
 	    thunk(weap, mname, terse);
 #ifdef ROGUE_WIN_SCREEN
 	    if (target)
-		rogue_show_combat(target->y, target->x, COMBAT_HIT, FALSE);
+		rogue_show_combat(target->y, target->x, hero.y, hero.x, COMBAT_HIT, FALSE);
 #endif
 	}
 	else
-	    hit((char *) NULL, mname, terse, target);
+	    hit((char *) NULL, mname, terse, target, &hero);
 	if (on(player, CANHUH))
 	{
 	    did_hit = TRUE;
@@ -278,7 +278,7 @@ fight(coord *mp, THING *weap, bool thrown)
     {
 #ifdef ROGUE_WIN_SCREEN
 	if (target)
-	    rogue_show_combat(target->y, target->x, COMBAT_MISS, FALSE);
+	    rogue_show_combat(target->y, target->x, hero.y, hero.x, COMBAT_MISS, FALSE);
 #endif
 	if (thrown)
 	    bounce(weap, mname, terse);
@@ -317,6 +317,7 @@ attack(THING *mp)
 	    mvaddch(mp->t_pos.y, mp->t_pos.x, rnd(26) + 'A');
     }
     mname = set_mname(mp);
+    const coord *source = (see_monst(mp) || on(player, SEEMONST)) ? &mp->t_pos : &hero;
     oldhp = pstats.s_hpt;
     if (roll_em(mp, &player, (THING *) NULL, FALSE))
     {
@@ -327,13 +328,13 @@ attack(THING *mp)
 	{
 	    if (has_hit)
 		addmsg(".  ");
-	    hit(mname, (char *) NULL, FALSE, &hero);
+	    hit(mname, (char *) NULL, FALSE, &hero, source);
 	}
 	else
 	{
 	    SOUND(SND_MONSTER_HIT);	/* ice monster: no hit() message */
 #ifdef ROGUE_WIN_SCREEN
-	    rogue_show_combat(hero.y, hero.x, COMBAT_HIT, TRUE);
+	    rogue_show_combat(hero.y, hero.x, source->y, source->x, COMBAT_HIT, TRUE);
 #endif
 	    if (has_hit)
 		endmsg();
@@ -495,7 +496,7 @@ attack(THING *mp)
 		death(mp->t_type);	/* Bye bye life ... */
 	}
 #ifdef ROGUE_WIN_SCREEN
-	rogue_show_combat(hero.y, hero.x, COMBAT_MISS, TRUE);
+	rogue_show_combat(hero.y, hero.x, source->y, source->x, COMBAT_MISS, TRUE);
 #endif
 	miss(mname, (char *) NULL, FALSE);
     }
@@ -690,7 +691,7 @@ thunk(THING *weap, char *mname, bool noend)
  */
 
 void
-hit(char *er, char *ee, bool noend, const coord *target)
+hit(char *er, char *ee, bool noend, const coord *target, const coord *source)
 {
     int i = 1;
     char *s;
@@ -701,7 +702,7 @@ hit(char *er, char *ee, bool noend, const coord *target)
 	SOUND(er == NULL ? SND_PLAYER_HIT : SND_MONSTER_HIT);
 #ifdef ROGUE_WIN_SCREEN
 	if (target)
-	    rogue_show_combat(target->y, target->x, COMBAT_HIT, er != NULL);
+	    rogue_show_combat(target->y, target->x, source->y, source->x, COMBAT_HIT, er != NULL);
 #endif
 	return;
     }
@@ -719,10 +720,11 @@ hit(char *er, char *ee, bool noend, const coord *target)
 	  i % 4 == 0 ? SND_PLAYER_CRIT : SND_PLAYER_HIT);
 #ifdef ROGUE_WIN_SCREEN
     if (target)
-	rogue_show_combat(target->y, target->x,
+	rogue_show_combat(target->y, target->x, source->y, source->x,
 	                  i % 4 == 0 ? COMBAT_EXCELLENT : COMBAT_HIT, er != NULL);
 #else
     (void)target;
+    (void)source;
 #endif
     addmsg(s);
     if (!terse)

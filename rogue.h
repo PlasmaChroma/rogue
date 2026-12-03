@@ -132,7 +132,6 @@ char	*sound_settings_file(void);	/* options.c */
 #define HUHDURATION	20
 #define SEEDURATION	850
 #include "food.h"
-#define STARVETIME	850
 #define ESCAPE		27
 #define LEFT		0
 #define RIGHT		1
@@ -588,7 +587,7 @@ bool	get_dir();
 int	gethand();
 void	give_pack(THING *tp);
 void	help();
-void	hit(char *er, char *ee, bool noend, const coord *target);
+void	hit(char *er, char *ee, bool noend, const coord *target, const coord *source);
 void	horiz(struct room *rp, int starty);
 void	leave_room(coord *cp);
 void	lengthen(void (*func)(), int xtime);

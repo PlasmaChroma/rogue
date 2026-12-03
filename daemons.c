@@ -143,7 +143,7 @@ stomach()
 
     if (food_left <= 0)
     {
-	if (food_left-- < -STARVETIME)
+	if (food_left-- <= STARVATION_LIMIT)
 	    death('s');
 	/*
 	 * the hero is fainting

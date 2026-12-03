@@ -39,7 +39,7 @@ static void offset_motion(RECT *bounds, struct actor_motion m, ULONGLONG now)
 enum { combat_capacity = 24, combat_lifetime_ms = 850 };
 static struct combat_popup {
     ULONGLONG started;
-    int row, col, incoming;
+    int row, col, incoming, dr, dc;
     enum combat_feedback result;
 } combat_popups[combat_capacity];
 static size_t combat_next, combat_count;
@@ -73,7 +73,7 @@ int effects_active(ULONGLONG now)
     return combat_active || shots_active;
 }
 
-void rogue_show_combat(int row, int col, enum combat_feedback result, int incoming)
+void rogue_show_combat(int row, int col, int source_row, int source_col, enum combat_feedback result, int incoming)
 {
     ULONGLONG now = GetTickCount64();
     ULONGLONG start = now;
@@ -87,7 +87,8 @@ void rogue_show_combat(int row, int col, enum combat_feedback result, int incomi
             start = shot->started + shot->duration;
     }
     combat_popups[combat_next] = (struct combat_popup) {
-        start, row, col, incoming, result
+        start, row, col, incoming, (row > source_row) - (row < source_row),
+        (col > source_col) - (col < source_col), result
     };
     combat_next = (combat_next + 1) % combat_capacity;
     if (combat_count < combat_capacity)
@@ -338,17 +339,16 @@ void draw_combat(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
         int tile_top = grid.top + popup->row * grid.height;
         int x = grid.left + popup->col * grid.width + grid.width / 2;
         int label_height = font->tmHeight + 2;
-        int direction = popup->incoming ? 1 : -1;
-        int top = popup->incoming ? tile_top + grid.height / 2 :
-                                    tile_top + grid.height / 2 - label_height;
+        int dr = popup->dr, dc = popup->dc;
+        if (!dr && !dc)
+            dr = popup->incoming ? 1 : -1;
         int half_width = (extent.cx + 5) / 2;
-        if (top < dungeon.top || top + label_height > dungeon.bottom) {
-            int side = half_width + grid.width / 2 + 2;
-            x += x - side - half_width < dungeon.left ? side : -side;
-            top = tile_top + (grid.height - label_height) / 2;
-        }
-        /* Drift four fifths of a tile over the popup's lifetime. */
-        top += direction * age * grid.height * 4 / (5 * combat_lifetime_ms);
+        int direction = dr ? dr : (popup->incoming ? 1 : -1);
+        int top = tile_top + (grid.height - label_height) / 2 + dr * label_height / 2;
+        /* Start on the target's outward edge, then drift away from the pair. */
+        x += dc * half_width;
+        x += dc * age * grid.width * 4 / (5 * combat_lifetime_ms);
+        top += dr * age * grid.height * 4 / (5 * combat_lifetime_ms);
         RECT bounds = {x - half_width, top, x + half_width, top + label_height};
         if (!place_combat_label(&bounds, dungeon, placed, placed_count, direction, 2 * grid.width))
             continue;

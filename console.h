@@ -17,7 +17,7 @@ void rogue_set_direction_input(int enabled);
 int rogue_take_clicked_direction(void);
 void rogue_remember_zap(char slot);
 enum combat_feedback { COMBAT_MISS, COMBAT_HIT, COMBAT_EXCELLENT };
-void rogue_show_combat(int row, int col, enum combat_feedback result, int incoming);
+void rogue_show_combat(int row, int col, int source_row, int source_col, enum combat_feedback result, int incoming);
 void rogue_clear_combat(void);
 void rogue_show_swing(int dr, int dc, int type, int subtype);
 void rogue_begin_shot(int glyph);
