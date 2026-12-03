@@ -309,12 +309,14 @@ drain()
 void
 fire_bolt(coord *start, coord *dir, char *name)
 {
-    coord *c1, *c2;
     THING *tp;
     char dirch = 0, ch;
     bool hit_hero, used, changed;
     static coord pos;
+#ifndef ROGUE_WIN_SCREEN
     static coord spotpos[BOLT_LENGTH];
+#endif
+    int step;
     THING bolt;
 
     bolt.o_type = WEAPON;
@@ -330,14 +332,20 @@ fire_bolt(coord *start, coord *dir, char *name)
 	when 2: case -2: dirch = '\\';
     }
     pos = *start;
+#ifdef ROGUE_WIN_SCREEN
+    rogue_begin_shot(dirch);
+    rogue_shot_point(pos.y, pos.x, cansee(unc(pos)));
+#endif
     hit_hero = (bool)(start != &hero);
     used = FALSE;
     changed = FALSE;
-    for (c1 = spotpos; c1 <= &spotpos[BOLT_LENGTH-1] && !used; c1++)
+    for (step = 0; step < BOLT_LENGTH && !used; ++step)
     {
 	pos.y += dir->y;
 	pos.x += dir->x;
-	*c1 = pos;
+#ifndef ROGUE_WIN_SCREEN
+	spotpos[step] = pos;
+#endif
 	ch = winat(pos.y, pos.x);
 	switch (ch)
 	{
@@ -353,16 +361,23 @@ fire_bolt(coord *start, coord *dir, char *name)
 	    case '|':
 	    case '-':
 	    case ' ':
+#ifdef ROGUE_WIN_SCREEN
+		rogue_shot_point(pos.y - dir->y * 0.5, pos.x - dir->x * 0.5,
+		                 cansee(pos.y - dir->y, pos.x - dir->x));
+#endif
 		if (!changed)
 		    hit_hero = !hit_hero;
 		changed = FALSE;
 		dir->y = -dir->y;
 		dir->x = -dir->x;
-		c1--;
+		--step;
 		msg("the %s bounces", name);
 		break;
 	    default:
 def:
+#ifdef ROGUE_WIN_SCREEN
+		rogue_shot_point(pos.y, pos.x, cansee(unc(pos)));
+#endif
 		if (!hit_hero && (tp = moat(pos.y, pos.x)) != NULL)
 		{
 		    hit_hero = TRUE;
@@ -372,6 +387,9 @@ def:
 		    {
 			bolt.o_pos = pos;
 			used = TRUE;
+#ifdef ROGUE_WIN_SCREEN
+		    rogue_end_shot();
+#endif
 			if (tp->t_type == 'D' && strcmp(name, "flame") == 0)
 			{
 			    addmsg("the flame bounces");
@@ -406,6 +424,9 @@ def:
 				death(moat(start->y, start->x)->t_type);
 			}
 			used = TRUE;
+#ifdef ROGUE_WIN_SCREEN
+		    rogue_end_shot();
+#endif
 			if (terse)
 			    msg("the %s hits", name);
 			else
@@ -414,12 +435,18 @@ def:
 		    else
 			msg("the %s whizzes by you", name);
 		}
+#ifndef ROGUE_WIN_SCREEN
 		mvaddch(pos.y, pos.x, dirch);
 		refresh();
+#endif
 	}
     }
-    for (c2 = spotpos; c2 < c1; c2++)
-	mvaddch(c2->y, c2->x, chat(c2->y, c2->x));
+#ifdef ROGUE_WIN_SCREEN
+    rogue_end_shot();
+#else
+    for (int i = 0; i < step; ++i)
+	mvaddch(spotpos[i].y, spotpos[i].x, chat(spotpos[i].y, spotpos[i].x));
+#endif
 }
 
 /*

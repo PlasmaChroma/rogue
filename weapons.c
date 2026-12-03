@@ -11,6 +11,9 @@
  */
 
 #include <curses.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include <string.h>
 #include <ctype.h>
 #include "rogue.h"
@@ -80,8 +83,15 @@ do_motion(THING *obj, int ydelta, int xdelta)
      * Come fly with us ...
      */
     obj->o_pos = hero;
+#ifdef ROGUE_WIN_SCREEN
+    if (!terse) {
+	rogue_begin_shot(obj->o_type);
+	rogue_shot_point(hero.y, hero.x, cansee(unc(hero)));
+    }
+#endif
     for (;;)
     {
+#ifndef ROGUE_WIN_SCREEN
 	/*
 	 * Erase the old one
 	 */
@@ -92,6 +102,7 @@ do_motion(THING *obj, int ydelta, int xdelta)
 		ch = ' ';
 	    mvaddch(obj->o_pos.y, obj->o_pos.x, ch);
 	}
+#endif
 	/*
 	 * Get the new position
 	 */
@@ -99,6 +110,10 @@ do_motion(THING *obj, int ydelta, int xdelta)
 	obj->o_pos.x += xdelta;
 	if (step_ok(ch = winat(obj->o_pos.y, obj->o_pos.x)) && ch != DOOR)
 	{
+#ifdef ROGUE_WIN_SCREEN
+	    if (!terse)
+		rogue_shot_point(obj->o_pos.y, obj->o_pos.x, cansee(unc(obj->o_pos)));
+#else
 	    /*
 	     * It hasn't hit anything yet, so display it
 	     * If it alright.
@@ -108,8 +123,19 @@ do_motion(THING *obj, int ydelta, int xdelta)
 		mvaddch(obj->o_pos.y, obj->o_pos.x, obj->o_type);
 		refresh();
 	    }
+#endif
 	    continue;
 	}
+#ifdef ROGUE_WIN_SCREEN
+	if (!terse) {
+	    if (moat(obj->o_pos.y, obj->o_pos.x) != NULL)
+		rogue_shot_point(obj->o_pos.y, obj->o_pos.x, cansee(unc(obj->o_pos)));
+	    else
+		rogue_shot_point(obj->o_pos.y - ydelta * 0.5, obj->o_pos.x - xdelta * 0.5,
+		                 cansee(obj->o_pos.y - ydelta, obj->o_pos.x - xdelta));
+	    rogue_end_shot();
+	}
+#endif
 	break;
     }
 }
@@ -253,6 +279,7 @@ bad:
 
     sp = inv_name(obj, TRUE);
     cur_weapon = obj;
+    SOUND(SND_EQUIP);
     if (!terse)
 	addmsg("you are now ");
     msg("wielding %s (%c)", sp, obj->o_packch);
@@ -279,7 +306,6 @@ fallpos(coord *pos, coord *newpos)
 	    if (y == hero.y && x == hero.x)
 		continue;
 	    if (((ch = chat(y, x)) == FLOOR || ch == PASSAGE)
-    SOUND(SND_EQUIP);
 					&& rnd(++cnt) == 0)
 	    {
 		newpos->y = y;

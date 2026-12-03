@@ -32,6 +32,7 @@ new_level()
 
 #ifdef ROGUE_WIN_SCREEN
     rogue_clear_combat();
+    rogue_clear_shots();
 #endif
     player.t_flags &= ~ISHELD;	/* unhold when you go down just in case */
     AMBIENCE(level);		/* crossfades when the depth tier changes */

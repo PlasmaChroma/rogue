@@ -53,6 +53,19 @@ static struct combat_popup {
     enum combat_feedback result;
 } combat_popups[combat_capacity];
 static size_t combat_next, combat_count;
+enum { shot_capacity = 4, shot_point_limit = 128 };
+struct shot_point {
+    double row, col;
+    int visible;
+};
+static struct shot_path {
+    struct shot_point points[shot_point_limit];
+    size_t count;
+    WCHAR glyph;
+    ULONGLONG started;
+    int duration;
+} recorded_shot, shots[shot_capacity];
+static size_t shot_next;
 static int pending_key = ERR;
 static int text_input;
 static const char *(*close_handler)(void);
@@ -72,6 +85,7 @@ static const char history_title[] =
 static const COLORREF background = RGB(18, 24, 25);
 static const COLORREF foreground = RGB(212, 227, 210);
 static const COLORREF highlight = RGB(237, 188, 104);
+static const COLORREF enemy_color = RGB(232, 151, 149);
 
 static void append_history(const char *message, size_t remaining)
 {
@@ -178,12 +192,22 @@ static int is_map_visible(void)
     return !console_visible && status_visible;
 }
 
+static int shot_active(const struct shot_path *shot, ULONGLONG now)
+{
+    return shot->count > 1 && now - shot->started < (ULONGLONG)shot->duration;
+}
+
 static void update_animation_timer(HWND hwnd)
 {
+    ULONGLONG now = GetTickCount64();
     size_t last = (combat_next + combat_capacity - 1) % combat_capacity;
     int combat_active = is_map_visible() && combat_count > 0 &&
-        GetTickCount64() - combat_popups[last].started < combat_lifetime_ms;
-    int animate = !IsIconic(hwnd) && (player_cell_visible() || combat_active);
+        now < combat_popups[last].started + combat_lifetime_ms;
+    int shots_active = 0;
+    if (is_map_visible())
+        for (size_t i = 0; i < shot_capacity; ++i)
+            shots_active |= shot_active(&shots[i], now);
+    int animate = !IsIconic(hwnd) && (player_cell_visible() || combat_active || shots_active);
     if (animate && !animation_timer_running)
         animation_timer_running = SetTimer(hwnd, animation_timer, animation_frame_ms, NULL) != 0;
     else if (!animate && animation_timer_running) {
@@ -194,8 +218,19 @@ static void update_animation_timer(HWND hwnd)
 
 void rogue_show_combat(int row, int col, enum combat_feedback result, int incoming)
 {
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG start = now;
+    for (size_t i = 0; i < shot_capacity; ++i) {
+        const struct shot_path *shot = &shots[i];
+        if (!shot_active(shot, now))
+            continue;
+        const struct shot_point *end = &shot->points[shot->count - 1];
+        if (end->visible && end->row == row && end->col == col &&
+            start < shot->started + shot->duration)
+            start = shot->started + shot->duration;
+    }
     combat_popups[combat_next] = (struct combat_popup) {
-        GetTickCount64(), row, col, incoming, result
+        start, row, col, incoming, result
     };
     combat_next = (combat_next + 1) % combat_capacity;
     if (combat_count < combat_capacity)
@@ -207,6 +242,50 @@ void rogue_show_combat(int row, int col, enum combat_feedback result, int incomi
 void rogue_clear_combat(void)
 {
     combat_next = combat_count = 0;
+}
+
+void rogue_begin_shot(int glyph)
+{
+    recorded_shot.count = 0;
+    recorded_shot.glyph = (WCHAR)glyph;
+}
+
+void rogue_shot_point(double row, double col, int visible)
+{
+    if (recorded_shot.count < shot_point_limit)
+        recorded_shot.points[recorded_shot.count++] = (struct shot_point){row, col, visible};
+}
+
+void rogue_end_shot(void)
+{
+    size_t segment = 1;
+    while (segment < recorded_shot.count &&
+           !(recorded_shot.points[segment - 1].visible && recorded_shot.points[segment].visible))
+        ++segment;
+    if (segment >= recorded_shot.count) {
+        recorded_shot.count = 0;
+        return;
+    }
+
+    struct shot_path *shot = &shots[shot_next];
+    *shot = recorded_shot;
+    recorded_shot.count = 0;
+    shot->started = GetTickCount64();
+    int duration = (int)(shot->count - 1) * 30;
+    shot->duration = duration < 80 ? 80 : duration > 360 ? 360 : duration;
+    shot_next = (shot_next + 1) % shot_capacity;
+
+    if (window) {
+        update_animation_timer(window);
+        InvalidateRect(window, NULL, FALSE);
+    }
+}
+
+void rogue_clear_shots(void)
+{
+    for (size_t i = 0; i < shot_capacity; ++i)
+        shots[i].count = 0;
+    recorded_shot.count = shot_next = 0;
 }
 
 static void show_console(HWND hwnd, int visible)
@@ -240,12 +319,13 @@ static void scroll_history(HWND hwnd, int key)
     }
 }
 
-static void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell)
+static void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeon_tile)
 {
     WCHAR glyph = (WCHAR)(cell & A_CHARTEXT);
     int standout_cell = (cell & A_STANDOUT) != 0;
-    SetTextColor(dc, standout_cell ? background : foreground);
-    SetBkColor(dc, standout_cell ? highlight : background);
+    int enemy = dungeon_tile && glyph >= 'A' && glyph <= 'Z';
+    SetTextColor(dc, enemy ? enemy_color : standout_cell ? background : foreground);
+    SetBkColor(dc, standout_cell ? (enemy ? RGB(78, 41, 43) : highlight) : background);
     ExtTextOutW(dc, bounds.left, bounds.top + baseline, ETO_OPAQUE | ETO_CLIPPED,
                 &bounds, &glyph, 1, NULL);
 }
@@ -322,6 +402,40 @@ struct grid_layout {
     int left, top, width, height;
 };
 
+static int sample_shot(const struct shot_path *shot, ULONGLONG now, double *row, double *col)
+{
+    if (!shot_active(shot, now))
+        return 0;
+    double progress = (double)(now - shot->started) * (shot->count - 1) / shot->duration;
+    size_t segment = (size_t)progress;
+    const struct shot_point *from = &shot->points[segment];
+    const struct shot_point *to = from + 1;
+    if (!from->visible || !to->visible)
+        return 0;
+    double fraction = progress - segment;
+    *row = from->row + (to->row - from->row) * fraction;
+    *col = from->col + (to->col - from->col) * fraction;
+    return 1;
+}
+
+static void draw_shots(HDC dc, struct grid_layout grid, int baseline)
+{
+    ULONGLONG now = GetTickCount64();
+    RECT dungeon = {grid.left, grid.top + grid.height,
+                    grid.left + cols * grid.width, grid.top + (rows - 1) * grid.height};
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(250, 216, 140));
+    for (size_t i = 0; i < shot_capacity; ++i) {
+        double row, col;
+        if (!sample_shot(&shots[i], now, &row, &col))
+            continue;
+        int x = grid.left + (int)(col * grid.width + 0.5);
+        int y = grid.top + (int)(row * grid.height + 0.5) + baseline;
+        ExtTextOutW(dc, x, y, ETO_CLIPPED, &dungeon, &shots[i].glyph, 1, NULL);
+    }
+    SetBkMode(dc, OPAQUE);
+}
+
 static RECT sidebar_bounds(struct grid_layout grid)
 {
     return (RECT){grid.left - sidebar_columns * grid.width, grid.top,
@@ -341,9 +455,8 @@ static int sidebar_visible_rows(int cell_height)
 
 static void scroll_sidebar(int amount, int visible_rows)
 {
-    int enemy_rows = status.enemies.kinds ? status.enemies.kinds + 1 : 0;
-    int floor_rows = status.floor_items.kinds ? status.floor_items.kinds + 1 : 0;
-    int last = status.item_count + enemy_rows + floor_rows - visible_rows;
+    int sightings = status.enemies.kinds + status.floor_items.kinds;
+    int last = status.item_count + (sightings ? sightings + 2 : 0) - visible_rows;
     sidebar_offset += amount;
     if (sidebar_offset > last)
         sidebar_offset = last;
@@ -407,38 +520,35 @@ static void draw_item_action(HDC dc, struct grid_layout grid, int baseline, int 
 
 static void draw_sightings(HDC dc, RECT *line, int baseline, int height, int end,
                            int *position, const struct display_sightings *sightings,
-                           const char *heading, int divider)
+                           COLORREF color, int divider)
 {
-    if (!sightings->kinds)
-        return;
     int row = *position;
-    *position += sightings->kinds + 1;
-    for (int glyph = -1; glyph < 128 && row < end; ++glyph) {
-        if (glyph >= 0 && !sightings->glyphs[glyph])
+    *position += sightings->kinds;
+    for (int glyph = 0; glyph < 128 && row < end; ++glyph) {
+        int count = sightings->glyphs[glyph];
+        if (!count)
             continue;
-        if (row++ < sidebar_offset)
+        if (row++ < sidebar_offset) {
+            divider = 0;
             continue;
-        OffsetRect(line, 0, height);
-        if (glyph < 0) {
-            if (divider) {
-                RECT rule = *line;
-                rule.bottom = rule.top + 1;
-                SetBkColor(dc, RGB(60, 74, 72));
-                ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &rule, NULL, 0, NULL);
-            }
-            sidebar_text(dc, *line, baseline, highlight, heading);
-        } else {
-            char text[96];
-            const char *description = describe_tile ? describe_tile(glyph) : NULL;
-            if (!description)
-                description = "";
-            int count = sightings->glyphs[glyph];
-            if (count == 1)
-                snprintf(text, sizeof(text), "%c  %s", glyph, description);
-            else
-                snprintf(text, sizeof(text), "%c  %s x%d", glyph, description, count);
-            sidebar_text(dc, *line, baseline, foreground, text);
         }
+        OffsetRect(line, 0, height);
+        if (divider) {
+            RECT rule = *line;
+            rule.bottom = rule.top + 1;
+            SetBkColor(dc, RGB(60, 74, 72));
+            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &rule, NULL, 0, NULL);
+            divider = 0;
+        }
+        char text[96];
+        const char *description = describe_tile ? describe_tile(glyph) : NULL;
+        if (!description)
+            description = "";
+        if (count == 1)
+            snprintf(text, sizeof(text), "%c  %s", glyph, description);
+        else
+            snprintf(text, sizeof(text), "%c  %s x%d", glyph, description, count);
+        sidebar_text(dc, *line, baseline, color, text);
     }
 }
 
@@ -502,7 +612,7 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
     int end = sidebar_offset + visible_rows;
     int pack_end = end < status.item_count ? end : status.item_count;
     if (sidebar_offset > 0 && sidebar_offset >= status.item_count)
-        snprintf(details, sizeof(details), "In view");
+        details[0] = '\0';
     else if (status.item_count > visible_rows)
         snprintf(details, sizeof(details), "Inventory %d-%d of %d",
                  sidebar_offset + 1, pack_end, status.item_count);
@@ -528,11 +638,20 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
         sidebar_text(dc, line, baseline,
                      item->equipped == PACK_ITEM ? foreground : highlight, details);
     }
-    int position = status.item_count;
-    draw_sightings(dc, &line, baseline, height, end, &position,
-                   &status.enemies, "Seen enemies", 0);
-    draw_sightings(dc, &line, baseline, height, end, &position,
-                   &status.floor_items, "Seen items", status.enemies.kinds != 0);
+    if (status.enemies.kinds || status.floor_items.kinds) {
+        int position = status.item_count;
+        if (position >= sidebar_offset && position < end)
+            OffsetRect(&line, 0, height);
+        if (++position >= sidebar_offset && position < end) {
+            OffsetRect(&line, 0, height);
+            sidebar_text(dc, line, baseline, highlight, "Seen");
+        }
+        ++position;
+        draw_sightings(dc, &line, baseline, height, end, &position,
+                       &status.enemies, enemy_color, 0);
+        draw_sightings(dc, &line, baseline, height, end, &position,
+                       &status.floor_items, foreground, status.enemies.kinds != 0);
+    }
     draw_item_action(dc, grid, baseline, hovered);
     SetBkMode(dc, OPAQUE);
 }
@@ -593,12 +712,12 @@ static void draw_combat(HDC dc, struct grid_layout grid, const TEXTMETRICW *font
     for (size_t i = 0; i < combat_count; ++i) {
         size_t index = (combat_next + combat_capacity - combat_count + i) % combat_capacity;
         const struct combat_popup *popup = &combat_popups[index];
-        ULONGLONG elapsed = now - popup->started;
-        if (elapsed >= combat_lifetime_ms || popup->row <= 0 || popup->row >= rows - 1 ||
+        if (now < popup->started || now - popup->started >= combat_lifetime_ms ||
+            popup->row <= 0 || popup->row >= rows - 1 ||
             popup->col < 0 || popup->col >= cols)
             continue;
 
-        int age = (int)elapsed;
+        int age = (int)(now - popup->started);
         const WCHAR *label = popup->result == COMBAT_EXCELLENT ? L"Excellent hit" :
             popup->result == COMBAT_MISS ? L"Miss" : L"Hit";
         int length = (int)wcslen(label);
@@ -801,7 +920,7 @@ static void paint(HWND hwnd)
                             left + (col + 1) * width, top + (row + 1) * height };
             int is_player = show_player && row == player_row && col == player_col;
             if (!is_player && cell != ' ')
-                draw_cell(dc, bounds, baseline, cell);
+                draw_cell(dc, bounds, baseline, cell, show_status && row > 0);
             if (!console_visible && !is_player && cursor_visible &&
                 cursor_row == row && cursor_col == col) {
                 bounds.top = bounds.bottom - 2;
@@ -811,6 +930,8 @@ static void paint(HWND hwnd)
             }
         }
     }
+    if (show_status)
+        draw_shots(dc, grid, baseline);
     if (show_player) {
         RECT bounds = {left + player_col * width, top + player_row * height,
                        left + (player_col + 1) * width, top + (player_row + 1) * height};
@@ -1134,6 +1255,7 @@ void display_close(void)
             KillTimer(window, animation_timer);
         animation_timer_running = 0;
         rogue_clear_combat();
+        rogue_clear_shots();
         player_row = player_col = -1;
         DestroyWindow(window);
         window = NULL;

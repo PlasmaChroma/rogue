@@ -229,7 +229,8 @@ bow and have arrows, or zapped again if your last action used a wand.
 When asked for a direction, click along one of the eight straight lines.
 Combat labels rise above monsters and drift down below the player. Hits
 on monsters are white, excellent hits are yellow, and hits the player takes
-are red. Routine messages appear without a pause and stay available in history.
+are red. Arrows and bolts glide along their grid paths, including bounces.
+Routine messages appear without a pause and stay available in history.
 
 Closing the game window saves the run. Launch Rogue again with no arguments
 to resume from the default save (`rogue.save` in your Documents folder, or
