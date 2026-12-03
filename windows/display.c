@@ -509,13 +509,19 @@ static void sidebar_text(HDC dc, RECT line, int baseline, COLORREF color, const 
                 &line, text, (UINT)strlen(text), NULL);
 }
 
-static void draw_item_icon(HDC dc, RECT row, int column_width, char glyph, COLORREF color)
+static int sidebar_icon_size(RECT row, int column_width)
 {
     int size = row.bottom - row.top - 2;
     if (size > 2 * column_width - 2)
         size = 2 * column_width - 2;
     if (size > item_icon_pixels)
         size = item_icon_pixels;
+    return size;
+}
+
+static void draw_item_icon(HDC dc, RECT row, int column_width, char glyph, COLORREF color)
+{
+    int size = sidebar_icon_size(row, column_width);
     if (size <= 0)
         return;
     int left = row.left + (2 * column_width - size) / 2;
@@ -556,6 +562,27 @@ static void draw_item_icon(HDC dc, RECT row, int column_width, char glyph, COLOR
         SetDCBrushColor(dc, old_color);
         return;
     }
+}
+
+static void draw_armor_badge(HDC dc, RECT row, int column_width, enum armor_comparison comparison)
+{
+    int size = sidebar_icon_size(row, column_width);
+    if (size < 7)
+        return;
+    int right = row.left + (2 * column_width + size) / 2;
+    int top = row.top + (row.bottom - row.top - size) / 2;
+    RECT badge = {right - 7, top, right, top + 7};
+    int upgrade = comparison == ARMOR_UPGRADE;
+    const char *pixels = upgrade ? "..#.." "..#.." "#####" "..#.." "..#.."
+                                 : ".###." "....#" "..##." "....." "..#..";
+    COLORREF previous = SetBkColor(dc, RGB(24, 32, 32));
+    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &badge, NULL, 0, NULL);
+    for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 5; ++x)
+            if (pixels[y * 5 + x] == '#')
+                SetPixelV(dc, badge.left + 1 + x, top + 1 + y,
+                          upgrade ? RGB(152, 240, 139) : foreground);
+    SetBkColor(dc, previous);
 }
 
 static int inventory_at(struct grid_layout grid, POINT point)
@@ -746,14 +773,27 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
             (name.right - name.left) / font->tmAveCharWidth : sidebar_columns - 3;
         if (text_columns >= 3 && length > text_columns)
             memcpy(details + text_columns - 3, "...", 4);
-        if (i == confirm_item || (i == hovered && item->action != ITEM_NO_ACTION)) {
-            SetBkColor(dc, RGB(46, 56, 51));
-            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &line, NULL, 0, NULL);
-        }
+        int active = item->equipped != PACK_ITEM;
+        int focused = i == confirm_item || (i == hovered && item->action != ITEM_NO_ACTION);
+        COLORREF icon_color = item_color(item->glyph, foreground);
         COLORREF color = item->equipped == PACK_WEAPON ? wielded_highlight :
             show_tab ? swap_highlight :
-            item_color(item->glyph, item->equipped == PACK_ITEM ? foreground : highlight);
-        draw_item_icon(dc, line, grid.width, item->glyph, item_color(item->glyph, foreground));
+            item_color(item->glyph, active ? highlight : foreground);
+        if (active || focused) {
+            COLORREF fill = focused ? RGB(46, 56, 51) : GetBkColor(dc);
+            if (active) {
+                // Mix in a quarter of the item color to keep the text legible.
+                fill = RGB((3 * GetRValue(fill) + GetRValue(color)) / 4,
+                           (3 * GetGValue(fill) + GetGValue(color)) / 4,
+                           (3 * GetBValue(fill) + GetBValue(color)) / 4);
+            }
+            COLORREF previous = SetBkColor(dc, fill);
+            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &line, NULL, 0, NULL);
+            SetBkColor(dc, previous);
+        }
+        draw_item_icon(dc, line, grid.width, item->glyph, icon_color);
+        if (item->armor_comparison != ARMOR_UNMARKED)
+            draw_armor_badge(dc, line, grid.width, item->armor_comparison);
         sidebar_text(dc, name, baseline, color, details);
         if (show_tab)
             sidebar_text(dc, badge, baseline, swap_highlight, "[Tab]");

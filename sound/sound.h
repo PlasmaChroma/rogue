@@ -22,6 +22,7 @@ typedef enum {
     SND_THROW,              /* you throw something by hand (dagger, dart) */
     SND_SHOOT,              /* you fire an arrow from a bow */
     SND_MISSILE_HIT,        /* a thrown or fired missile strikes a monster */
+    SND_ARROW_HIT,          /* an arrow strikes a monster */
     SND_MISSILE_MISS,       /* it misses, or lands against a wall */
     /* items */
     SND_PICKUP,             /* item added to your pack */

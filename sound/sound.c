@@ -134,6 +134,7 @@ static const event_info events[SND_COUNT] = {
     { "throw",        180, 8,  30, 1 },
     { "shoot",        200, 5,  30, 2 },
     { "missile_hit",  220, 7,  40, 2 },
+    { "arrow_hit",    220, 3,  40, 2 },
     { "missile_miss", 170, 9,  40, 1 },
     { "pickup",       200, 3,  60, 2 },
     { "gold",         200, 3,  60, 2 },

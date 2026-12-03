@@ -5,6 +5,7 @@
 
 enum { display_pack_capacity = 23 };
 enum display_equipment { PACK_ITEM, PACK_WEAPON, PACK_ARMOR, PACK_LEFT_RING, PACK_RIGHT_RING };
+enum armor_comparison { ARMOR_UNMARKED, ARMOR_UPGRADE, ARMOR_UNKNOWN };
 enum item_action {
     ITEM_NO_ACTION, ITEM_EAT, ITEM_DRINK, ITEM_READ, ITEM_WIELD, ITEM_WEAR, ITEM_REMOVE_ARMOR,
     ITEM_PUT_ON, ITEM_REMOVE_RING, ITEM_THROW, ITEM_ZAP
@@ -14,6 +15,7 @@ struct display_item {
     char slot, glyph;
     enum display_equipment equipped;
     enum item_action action;
+    enum armor_comparison armor_comparison;
     char name[64];
 };
 

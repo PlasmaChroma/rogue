@@ -532,7 +532,8 @@ prname(char *mname, bool upper)
 void
 thunk(THING *weap, char *mname, bool noend)
 {
-    SOUND(SND_MISSILE_HIT);
+    SOUND(weap->o_type == WEAPON && weap->o_which == ARROW ?
+          SND_ARROW_HIT : SND_MISSILE_HIT);
     if (to_death)
 	return;
     if (weap->o_type == WEAPON)

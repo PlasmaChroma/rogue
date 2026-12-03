@@ -287,6 +287,7 @@ static enum item_action inventory_action(const THING *item, enum display_equipme
 
 static void snapshot_inventory(struct display_status *status)
 {
+    int current_armor_class = cur_armor != NULL ? cur_armor->o_arm : pstats.s_arm;
     // The shared naming routine uses the game's scratch buffer.
     char saved_prbuf[2 * MAXSTR];
     memcpy(saved_prbuf, prbuf, sizeof(saved_prbuf));
@@ -303,6 +304,13 @@ static void snapshot_inventory(struct display_status *status)
             row->glyph = (char)item->o_type;
             row->equipped = slot;
             row->action = inventory_action(item, slot);
+            row->armor_comparison = ARMOR_UNMARKED;
+            if (row->action == ITEM_WEAR) {
+                if (!(item->o_flags & ISKNOW))
+                    row->armor_comparison = ARMOR_UNKNOWN;
+                else if (item->o_arm < current_armor_class)
+                    row->armor_comparison = ARMOR_UPGRADE;
+            }
             snprintf(row->name, sizeof(row->name), "%s", inv_name(item, FALSE));
         }
     }

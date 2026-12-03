@@ -337,6 +337,7 @@ typedef struct {
     float hard;         /* mallet hardness Hz; 0 = no mallet */
     float noise_ms;     /* >0: also excite with a noise burst this long */
     float at_ms;
+    float noise_cutoff; /* Hz; zero selects the usual 3 kHz */
 } strike;
 
 #define MAX_STRIKES 8
@@ -349,6 +350,16 @@ typedef struct {
 } modal_sfx;
 
 static const modal_sfx modal_table[] = {
+    /* A brief shaft tick followed by the damped thud of contact. */
+    { "arrow_hit", 0.22, {
+        { MODAL_BAR, 820, .053f, 1.1f, .24f, .55f, 0, .34f, 4600, 5, 0, 3900 },
+        { MODAL_MEMBRANE, 142, .14f, 1.4f, .19f, .30f, 0, 1, 850, 15, 3, 1100 } } },
+    { "arrow_hit_1", 0.24, {
+        { MODAL_BAR, 755, .047f, 1.2f, .32f, .50f, 0, .30f, 3800, 7, 0, 3200 },
+        { MODAL_MEMBRANE, 128, .16f, 1.5f, .26f, .28f, 0, 1, 720, 19, 5, 920 } } },
+    { "arrow_hit_2", 0.21, {
+        { MODAL_BAR, 905, .050f, 1.2f, .18f, .58f, 0, .38f, 5300, 4, 0, 4500 },
+        { MODAL_MEMBRANE, 155, .13f, 1.3f, .22f, .32f, 0, 1, 980, 12, 2, 1350 } } },
     /* a glass bottle clinks, then three gulps */
     { "quaff", 0.85, {
         { MODAL_GLASS, 1250, 0.9f, 0.5f, 0.30f, 0.6f, 0, 1.0f, 5000, 0, 0 } }, 1 },
@@ -401,7 +412,7 @@ add_strike(double *buf, long n, const strike *s)
     modal_params p;
     long start = (long)(s->at_ms * RATE / 1000), noise = (long)(s->noise_ms * RATE / 1000);
     long i;
-    double lp = 0, a = lp_coef(3000);
+    double lp = 0, a = lp_coef(s->noise_cutoff > 0 ? s->noise_cutoff : 3000);
 
     memset(&e, 0, sizeof e);
     p.freq = s->freq; p.decay = s->decay; p.tone = s->tone; p.position = s->pos;
