@@ -669,7 +669,6 @@ static void draw_sightings(HDC dc, RECT *line, int baseline, int height, int end
 static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
 {
     static const char *const hunger[] = { "Normal", "Hungry", "Weak", "Faint" };
-    static const char *const equipped[] = { "", "Weapon", "Armor", "Left ring", "Right ring" };
     int hunger_state = status.hunger >= 0 && status.hunger < 4 ? status.hunger : 0;
     WCHAR hp_label[28], xp_label[40];
     char details[96];
@@ -679,10 +678,10 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
     int xp_needed = status.xp_next - status.xp_floor;
     if (xp_needed > 0)
         swprintf(xp_label, sizeof(xp_label) / sizeof(*xp_label),
-                 L"XP L%d %d/%d", status.level, xp_earned, xp_needed);
+                 L"XP %d/%d", xp_earned, xp_needed);
     else
         swprintf(xp_label, sizeof(xp_label) / sizeof(*xp_label),
-                 L"XP L%d %d MAX", status.level, status.xp);
+                 L"XP %d MAX", status.xp);
     RECT panel = sidebar_bounds(grid);
     SetBkColor(dc, RGB(24, 32, 32));
     ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &panel, NULL, 0, NULL);
@@ -695,7 +694,8 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
     scroll_sidebar(0, visible_rows);
     RECT line = {panel.left + grid.width, panel.top, panel.right - grid.width,
                  panel.top + height};
-    sidebar_text(dc, line, baseline, highlight, "Character");
+    snprintf(details, sizeof(details), "Character [Level %d]", status.level);
+    sidebar_text(dc, line, baseline, highlight, details);
     RECT hp = {line.left, line.bottom + 1, line.right, line.bottom + height - 1};
     RECT xp = {hp.left, hp.top + height, hp.right, hp.bottom + height};
     draw_meter(dc, hp, line.bottom + baseline, hp_fraction,
@@ -755,10 +755,9 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
     for (int i = sidebar_offset; i < pack_end; ++i) {
         const struct display_item *item = &status.items[i];
         OffsetRect(&line, 0, height);
-        int length = item->equipped == PACK_ITEM ?
-            snprintf(details, sizeof(details), "%c) %s", item->slot, item->name) :
-            snprintf(details, sizeof(details), "%c) %s: %s", item->slot,
-                     equipped[item->equipped], item->name);
+        const char *prefix = item->equipped == PACK_LEFT_RING ? "Left ring: " :
+                             item->equipped == PACK_RIGHT_RING ? "Right ring: " : "";
+        int length = snprintf(details, sizeof(details), "%c) %s%s", item->slot, prefix, item->name);
         RECT name = line;
         name.left += 2 * grid.width + grid.width / 2;
         RECT badge = line;
