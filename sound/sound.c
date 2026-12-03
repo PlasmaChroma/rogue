@@ -1,10 +1,12 @@
 /*
  * sound.c -- portable half of the Rogue sound system: WAV loading,
- * event -> sample lookup, and a small software mixer.
+ * event -> sample lookup, ambience scheduling, live strikes and settings.
  *
- * Samples are converted at load time to SND_RATE stereo 16-bit, so the
- * mixer only has to step through them (with a little random pitch shift
- * for repeated sounds such as combat hits) and sum the voices.
+ * Samples are converted at load time to SND_RATE stereo 16-bit.  The
+ * mixing itself (voices, buses, room reverb) is in mixer.c; the music
+ * in music.c.  Each game event plays on the effects bus, ambience on
+ * the ambience bus and the music on its own, and the volume sliders are
+ * those buses' gains.
  */
 #include <math.h>
 #include <stdio.h>
@@ -12,31 +14,19 @@
 #include <string.h>
 #include "sound.h"
 #include "sound_backend.h"
+#include "mixer.h"
+#include "modal.h"
 #include "music.h"
 
 #define MAX_VARIANTS  8
-#define MAX_VOICES    24
 #define MAX_PATH_LEN  512
 
-typedef struct {
-    short *data;            /* interleaved stereo frames */
-    long   frames;
-} sample;
+typedef mix_sample sample;
 
-typedef struct {
-    const sample *smp;
-    long   pos;             /* whole frames played */
-    long   frac;            /* fractional frame, 0..65535 */
-    long   step;            /* 16.16 fixed-point increment (65536 = 1x);
-                               kept apart from pos so long samples cannot
-                               overflow a 32-bit long */
-    int    gain_l, gain_r;  /* 0..256 per-side gain (pan baked in) */
-    int    ambient;         /* scaled by ambience volume, not master only */
-    long   delay;           /* frames of silence before it starts */
-    long   lp;              /* one-pole lowpass coefficient, 0..4096
-                               (4096 = no filtering) */
-    long   lp_l, lp_r;      /* lowpass state */
-} voice;
+/* snd_body is passed straight to modal.c: keep the two lists in step */
+typedef char body_order_check[(SND_BODY_DRUM == MODAL_MEMBRANE &&
+                               SND_BODY_GLASS == MODAL_GLASS &&
+                               SND_BODIES == MODAL_KINDS) ? 1 : -1];
 
 /* ---- ambience ---------------------------------------------------- */
 
@@ -121,6 +111,13 @@ typedef struct {
 } event_info;
 
 /*
+ * How much of each game event goes to the room reverb (0..1).  The room
+ * follows the dungeon depth (see room_for_tier); everything is dry for
+ * now, so the event sounds are exactly as recorded.
+ */
+static const float event_send = 0.0f;
+
+/*
  * Mix levels and behaviour per event.  Combat sounds get pitch jitter so
  * a long fight does not sound like a machine gun; UI-ish sounds don't.
  */
@@ -170,12 +167,35 @@ static sample        variants[SND_COUNT][MAX_VARIANTS];
 static int           nvariants[SND_COUNT];
 static int           last_variant[SND_COUNT];
 static unsigned long last_played[SND_COUNT];
-static voice         voices[MAX_VOICES];
-static int           voice_priority[MAX_VOICES];
 static int           running;
+static int           offline;               /* snd_init_offline: no device */
+static unsigned long offline_frames;        /* its clock */
 static int           enabled = 1;
 static int           master = 80;           /* 0..100 */
 static unsigned long rng = 0x2545F491UL;
+
+/* offline there is no audio thread to guard against, and the clock is
+   the number of frames rendered so far */
+static void
+lock(void)
+{
+    if (!offline)
+        snd_backend_lock();
+}
+
+static void
+unlock(void)
+{
+    if (!offline)
+        snd_backend_unlock();
+}
+
+static unsigned long
+now_ms(void)
+{
+    return offline ? (unsigned long)((double)offline_frames * 1000.0 / SND_RATE)
+                   : snd_backend_millis();
+}
 
 static unsigned long
 snd_rand(void)
@@ -352,51 +372,25 @@ load_set(const char *dir, const char *name, sample *set)
 /* ------------------------------------------------------------------ */
 
 /*
- * Start a sample on a free voice, or steal the lowest-priority one that
- * has played longest.  pan is -100 (left) .. 100 (right).
- * Caller holds snd_backend_lock.
+ * Start a sample on the ambience bus: gain 0..256, pan -100 (left) ..
+ * 100 (right), pitch in percent off, lowpass cutoff in Hz.
+ * Caller holds the lock.
  */
 static void
-start_voice_locked(const sample *smp, int gain, int pan, long step,
-                   int priority, int ambient, long delay, long lp)
+amb_voice_locked(const sample *smp, int gain, int pan, int pitch_pct,
+                 long delay, double lowpass_hz)
 {
-    int v, slot = -1;
+    mix_voice_params p;
 
-    for (v = 0; v < MAX_VOICES; v++)
-        if (voices[v].smp == NULL) {
-            slot = v;
-            break;
-        }
-    if (slot < 0)
-        for (v = 0; v < MAX_VOICES; v++)
-            if (voice_priority[v] <= priority &&
-                (slot < 0 || voice_priority[v] < voice_priority[slot] ||
-                 (voice_priority[v] == voice_priority[slot] &&
-                  voices[v].pos > voices[slot].pos)))
-                slot = v;
-    if (slot < 0)
-        return;
-    voices[slot].smp     = smp;
-    voices[slot].pos     = 0;
-    voices[slot].frac    = 0;
-    voices[slot].step    = step;
-    voices[slot].gain_l  = gain * (100 - (pan > 0 ? pan : 0)) / 100;
-    voices[slot].gain_r  = gain * (100 + (pan < 0 ? pan : 0)) / 100;
-    voices[slot].ambient = ambient;
-    voices[slot].delay   = delay;
-    voices[slot].lp      = lp < 1 ? 1 : lp > 4096 ? 4096 : lp;
-    voices[slot].lp_l    = 0;
-    voices[slot].lp_r    = 0;
-    voice_priority[slot] = priority;
-}
-
-/* one-pole lowpass coefficient (0..4096) for a cutoff frequency */
-static long
-lp_coef(double hz)
-{
-    if (hz >= SND_RATE / 2)
-        return 4096;
-    return (long)(4096.0 * (1.0 - exp(-2.0 * 3.14159265358979 * hz / SND_RATE)));
+    p.bus = BUS_AMBIENCE;
+    p.gain = gain / 256.0f;
+    p.pan = pan / 100.0f;
+    p.pitch = 1.0f + pitch_pct / 100.0f;
+    p.lowpass_hz = (float)lowpass_hz;
+    p.send = 0;
+    p.delay = delay;
+    p.priority = 0;
+    mix_play_sample(smp, &p);
 }
 
 static unsigned long
@@ -484,8 +478,7 @@ amb_tick_locked(int frames)
     var = (int)(amb_rand() % (unsigned long)nkinds[k]);
     smp = &kinds[k][var];
 
-    start_voice_locked(smp, gain, pan, 65536L + 65536L * cents / 100,
-                       0, 1, 0, lp_coef(cutoff));
+    amb_voice_locked(smp, gain, pan, cents, 0, cutoff);
 
     /* a few more from the same spot: drip... drip... drip */
     at = 0;
@@ -494,10 +487,9 @@ amb_tick_locked(int frames)
             at += (long)amb_range(180, ki->cluster_gap_ms) * SND_RATE / 1000;
             if (amb_range(1, 3) == 1)
                 var = (int)(amb_rand() % (unsigned long)nkinds[k]);
-            start_voice_locked(&kinds[k][var], gain * amb_range(55, 100) / 100,
-                               pan + amb_range(-10, 10),
-                               65536L + 65536L * (cents + amb_range(-4, 4)) / 100,
-                               0, 1, at, lp_coef(cutoff));
+            amb_voice_locked(&kinds[k][var], gain * amb_range(55, 100) / 100,
+                             pan + amb_range(-10, 10), cents + amb_range(-4, 4),
+                             at, cutoff);
         }
 
     /* cave reflections: later, quieter, darker, from the other side */
@@ -505,18 +497,19 @@ amb_tick_locked(int frames)
         long base = (long)amb_range(120, 300 + amb_tier_now * 90) * SND_RATE / 1000;
         int  echoes = amb_tier_now >= 2 ? amb_range(1, 2) : 1;
         for (n = 1; n <= echoes; n++)
-            start_voice_locked(smp, gain * (n == 1 ? 35 : 18) / 100,
-                               -pan * 7 / 10, 65536L + 65536L * cents / 100,
-                               0, 1, base * n, lp_coef(cutoff * (n == 1 ? 0.5 : 0.3)));
+            amb_voice_locked(smp, gain * (n == 1 ? 35 : 18) / 100, -pan * 7 / 10,
+                             cents, base * n, cutoff * (n == 1 ? 0.5 : 0.3));
     }
 }
 
-/* audio thread, lock held: add looping beds (with crossfade) to acc */
+/* audio thread, lock held: the ambience bus's source -- the looping
+   beds, crossfading between tiers */
 static void
-mix_beds_locked(long *acc, int frames, long vol)
+beds_source(float *dry, float *send, int frames)
 {
     int b, i;
 
+    (void)send;
     for (b = 0; b < 2; b++) {
         bed *bd = &bedslot[b];
         if (bd->smp == NULL)
@@ -524,9 +517,10 @@ mix_beds_locked(long *acc, int frames, long vol)
         for (i = 0; i < frames; i++) {
             const short *s = bd->smp->data + bd->pos * 2;
             /* squared fade: gentler start, equal-ish power crossfade */
-            long g = (long)((double)bd->gain * bd->gain / FADE_FRAMES * 256 / FADE_FRAMES);
-            acc[i*2]   += s[0] * g * vol / (256L * 100);
-            acc[i*2+1] += s[1] * g * vol / (256L * 100);
+            float g = (float)bd->gain / FADE_FRAMES;
+            g = g * g * (1.0f / 32768.0f);
+            dry[i*2]   += s[0] * g;
+            dry[i*2+1] += s[1] * g;
             if (++bd->pos >= bd->smp->frames)
                 bd->pos = 0;
             bd->gain += bd->dir;
@@ -542,73 +536,28 @@ mix_beds_locked(long *acc, int frames, long vol)
 }
 
 /* ------------------------------------------------------------------ */
-/* Mixer (runs on the backend's audio thread, under snd_backend_lock)  */
+/* Mixing (on the backend's audio thread; offline, from snd_render)    */
 /* ------------------------------------------------------------------ */
+
+/* the volume sliders are the bus gains; a change glides over 30 ms */
+static void
+apply_volumes_locked(float glide)
+{
+    mix_set_bus_gain(BUS_EFFECTS, fx_volume / 100.0f, glide);
+    mix_set_bus_gain(BUS_AMBIENCE, amb_volume / 100.0f, glide);
+    mix_set_bus_gain(BUS_MUSIC, music_volume / 100.0f, glide);
+}
 
 static void
 mix(short *out, int frames)
 {
-    static long acc[2048 * 2];
-    int  i, v, chunk;
-    long vol, avol, mvol, fvol;
-
     while (frames > 0) {
-        chunk = frames > 2048 ? 2048 : frames;
-        memset(acc, 0, (size_t)chunk * 2 * sizeof(long));
-        snd_backend_lock();
-        vol = enabled ? master : 0;
-        avol = amb_volume;              /* applied on top of master */
-        mvol = music_volume;
-        fvol = fx_volume;
+        int chunk = frames > MIX_CHUNK ? MIX_CHUNK : frames;
+        lock();
+        apply_volumes_locked(0.03f);
         amb_tick_locked(chunk);
-        mix_beds_locked(acc, chunk, avol);
-        music_render(acc, chunk, (int)mvol);
-        for (v = 0; v < MAX_VOICES; v++) {
-            voice *vc = &voices[v];
-            long gl, gr;
-            if (vc->smp == NULL)
-                continue;
-            gl = vc->gain_l * (vc->ambient ? avol : fvol) / 100;
-            gr = vc->gain_r * (vc->ambient ? avol : fvol) / 100;
-            i = 0;
-            if (vc->delay > 0) {            /* scheduled for later */
-                if (vc->delay >= chunk) {
-                    vc->delay -= chunk;
-                    continue;
-                }
-                i = (int)vc->delay;
-                vc->delay = 0;
-            }
-            for (; i < chunk; i++) {
-                /* 12-bit fraction keeps (diff * frac) inside 32-bit long */
-                long f = vc->pos, frac = vc->frac >> 4, nf, xl, xr;
-                const short *s;
-                if (f >= vc->smp->frames) {
-                    vc->smp = NULL;
-                    break;
-                }
-                nf = f + 1 < vc->smp->frames ? f + 1 : f;
-                s = vc->smp->data;
-                xl = s[f*2]   + (((long)(s[nf*2]   - s[f*2])   * frac) >> 12);
-                xr = s[f*2+1] + (((long)(s[nf*2+1] - s[f*2+1]) * frac) >> 12);
-                if (vc->lp < 4096) {        /* distance muffling */
-                    vc->lp_l += ((xl - vc->lp_l) * vc->lp) >> 12;
-                    vc->lp_r += ((xr - vc->lp_r) * vc->lp) >> 12;
-                    xl = vc->lp_l;
-                    xr = vc->lp_r;
-                }
-                acc[i*2]   += (xl * gl) >> 8;
-                acc[i*2+1] += (xr * gr) >> 8;
-                vc->frac += vc->step;
-                vc->pos  += vc->frac >> 16;
-                vc->frac &= 0xFFFF;
-            }
-        }
-        snd_backend_unlock();
-        for (i = 0; i < chunk * 2; i++) {
-            long s = acc[i] * vol / 100;
-            out[i] = (short)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
-        }
+        mix_render(out, chunk, enabled ? master / 100.0f : 0.0f);
+        unlock();
         out += chunk * 2;
         frames -= chunk;
     }
@@ -632,15 +581,14 @@ load_set_dirs(char dirs[][MAX_PATH_LEN], int ndirs, const char *name, sample *se
     return 0;
 }
 
-int
-snd_init(const char *dir)
+/* load everything from the search list and reset the mixer and music */
+static void
+load_all(const char *dir)
 {
     char dirs[MAX_DIRS][MAX_PATH_LEN];
-    int  ndirs = 0, ev, k, d, total = 0;
+    int  ndirs = 0, ev, k, d;
     const char *p;
 
-    if (running)
-        return 1;
     /* split "a;b;c" into a search list, earlier entries taking priority */
     for (p = dir ? dir : "."; *p && ndirs < MAX_DIRS; ) {
         size_t len = strcspn(p, ";");
@@ -654,7 +602,7 @@ snd_init(const char *dir)
     }
     if (ndirs == 0)
         strcpy(dirs[ndirs++], ".");
-    rng ^= (unsigned long)snd_backend_millis() * 2654435761UL;
+    rng ^= (unsigned long)now_ms() * 2654435761UL;
     amb_rng ^= rng;
     if (rng == 0)
         rng = 1;
@@ -663,31 +611,62 @@ snd_init(const char *dir)
     for (ev = 0; ev < SND_COUNT; ev++) {
         nvariants[ev] = load_set_dirs(dirs, ndirs, events[ev].name, variants[ev]);
         last_variant[ev] = -1;
-        total += nvariants[ev];
     }
     for (k = 0; k < AMB_TIERS; k++)
         for (d = 0; d < ndirs; d++) {
             char path[MAX_PATH_LEN];
             sprintf(path, "%.400s/%s.wav", dirs[d], bed_names[k]);
-            if (load_wav(path, &beds[k])) {
-                total++;
+            if (load_wav(path, &beds[k]))
                 break;
-            }
         }
     for (k = 0; k < AMB_KINDS; k++)
-        total += nkinds[k] = load_set_dirs(dirs, ndirs, kind_names[k], kinds[k]);
-    memset(voices, 0, sizeof voices);
+        nkinds[k] = load_set_dirs(dirs, ndirs, kind_names[k], kinds[k]);
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
+    mix_reset();
+    mix_set_source(BUS_AMBIENCE, beds_source);
+    mix_set_source(BUS_MUSIC, music_render);
+    apply_volumes_locked(0);
     music_reset(rng);
+}
+
+int
+snd_init(const char *dir)
+{
+    if (running)
+        return 1;
+    offline = 0;
+    load_all(dir);
     /* the music needs no files, so start even when no samples were found */
-    (void)total;
     if (!snd_backend_open(mix)) {
         snd_shutdown();
         return 0;
     }
     running = 1;
     return 1;
+}
+
+int
+snd_init_offline(const char *dir)
+{
+    if (running)
+        return 1;
+    offline = 1;
+    offline_frames = 0;
+    load_all(dir);
+    running = 1;
+    return 1;
+}
+
+void
+snd_render(short *out, int frames)
+{
+    if (!running || !offline) {
+        memset(out, 0, (size_t)frames * 2 * sizeof(short));
+        return;
+    }
+    mix(out, frames);
+    offline_frames += (unsigned long)frames;
 }
 
 int
@@ -710,10 +689,12 @@ snd_shutdown(void)
     int ev, n;
 
     if (running) {
-        snd_backend_close();
+        if (!offline)
+            snd_backend_close();
         running = 0;
     }
-    memset(voices, 0, sizeof voices);
+    offline = 0;
+    mix_reset();
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
     for (ev = 0; ev < SND_COUNT; ev++) {
@@ -737,6 +718,7 @@ void
 snd_play(snd_event ev)
 {
     const event_info *ei;
+    mix_voice_params p;
     unsigned long now, start = 0;
     long delay = 0;
     int pick, jitter;
@@ -745,7 +727,7 @@ snd_play(snd_event ev)
         (int)ev < 0 || ev >= SND_COUNT || nvariants[ev] == 0)
         return;
     ei = &events[ev];
-    now = snd_backend_millis();
+    now = now_ms();
     if (is_combat(ev)) {
         /*
          * A round of combat fires the player's and every monster's
@@ -774,10 +756,89 @@ snd_play(snd_event ev)
              ? (int)(snd_rand() % (unsigned long)(ei->pitch_jitter * 2 + 1)) - ei->pitch_jitter
              : 0;
 
-    snd_backend_lock();
-    start_voice_locked(&variants[ev][pick], ei->gain, 0,
-                       65536L + 65536L * jitter / 100, ei->priority, 0, delay, 4096);
-    snd_backend_unlock();
+    p.bus = BUS_EFFECTS;
+    p.gain = ei->gain / 256.0f;
+    p.pan = 0;
+    p.pitch = 1.0f + jitter / 100.0f;
+    p.lowpass_hz = 0;
+    p.send = event_send;
+    p.delay = delay;
+    p.priority = ei->priority;
+    lock();
+    mix_play_sample(&variants[ev][pick], &p);
+    unlock();
+}
+
+/* ---- live modal strikes ------------------------------------------- */
+
+typedef struct {
+    modal_res    m;
+    modal_mallet e;
+} strike_state;
+
+static int
+strike_gen(void *state, float *out, int frames)
+{
+    strike_state *st = (strike_state *)state;
+    int i;
+
+    for (i = 0; i < frames; i++)
+        out[i] = modal_tick(&st->m, mallet_tick(&st->e));
+    return modal_active(&st->m);
+}
+
+/*
+ * Struck at amp 1, the bodies peak anywhere from 0.6 (marimba) to 3.4
+ * (bell); these bring each to about 0.7 near its low end, level with
+ * the loudest recorded events.  Higher pitches come out a little softer.
+ */
+static const float body_norm[SND_BODIES] = {
+    0.43f, 0.74f, 1.15f, 0.24f, 0.30f, 0.21f, 0.52f
+};
+
+void
+snd_strike(snd_body body, float freq, float decay, float hardness, float amp, int pan)
+{
+    mix_voice_params p;
+    modal_params mp;
+    strike_state *st;
+
+    if (!running || !enabled || master == 0 || (int)body < 0 || body >= SND_BODIES)
+        return;
+    p.bus = BUS_EFFECTS;
+    p.gain = body_norm[body];
+    p.pan = pan / 100.0f;
+    p.pitch = 1;
+    p.lowpass_hz = 0;
+    p.send = event_send;
+    p.delay = 0;
+    p.priority = 2;
+    mp.freq = freq;
+    mp.decay = decay;
+    mp.tone = body == SND_BODY_BAR || body == SND_BODY_MARIMBA || body == SND_BODY_DRUM
+              ? 1.0f : 0.5f;             /* wood and skin go dull fast; metal rings */
+    mp.position = 0.2f;
+    mp.bright = 0.5f;
+    mp.stretch = 0;
+    mp.modes = 12;
+    lock();
+    st = (strike_state *)mix_play_gen(strike_gen, &p);
+    if (st != NULL) {
+        modal_setup(&st->m, (int)body, &mp, (float)SND_RATE, 0);
+        mallet_strike(&st->e, amp, hardness, (float)SND_RATE);
+    }
+    unlock();
+}
+
+/* the room reverb grows and darkens as the caves get deeper */
+static void
+room_for_tier(int tier)
+{
+    static const float size[AMB_TIERS] = { 0.78f, 0.83f, 0.87f, 0.90f };
+    static const float damp[AMB_TIERS] = { 0.35f, 0.40f, 0.45f, 0.50f };
+
+    if (tier >= 0)
+        mix_set_room(size[tier], damp[tier], 1.0f);
 }
 
 static int
@@ -797,7 +858,7 @@ snd_ambience(int depth)
 
     if (!running)
         return;
-    snd_backend_lock();
+    lock();
     if (tier != amb_tier_now) {
         /* fade out whatever is playing */
         for (b = 0; b < 2; b++)
@@ -824,10 +885,11 @@ snd_ambience(int depth)
         }
         amb_tier_now = tier;
         music_set_mood(tier);
+        room_for_tier(tier);
         if (tier >= 0)
             amb_countdown = (long)SND_RATE * 2;     /* first sound soon-ish */
     }
-    snd_backend_unlock();
+    unlock();
 }
 
 int

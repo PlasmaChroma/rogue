@@ -7,7 +7,13 @@
  * tones on strong beats, and the odd bell marks a bar.  Melody and bells
  * are struck physical models (modal.c): marimba near the surface, soft
  * bars deeper, glass in the abyss, bells in the depths.  Everything goes
- * through a small Freeverb-style reverb.
+ * through a small Freeverb-style reverb (dsp.c).
+ *
+ * The composer never makes sound itself: it hands notes to instruments
+ * (see "Instruments" below), each a small set of functions -- play a
+ * note, let held notes go, render.  A mood names the instruments it
+ * uses, so a new instrument is a new set of functions and a line in the
+ * mood table.
  *
  * The four moods follow the ambience tiers:
  *   shallow  D dorian,   76 bpm, marimba, most active
@@ -19,12 +25,38 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sound_backend.h"
+#include "dsp.h"
 #include "modal.h"
 #include "music.h"
 
 #define RATE   ((float)SND_RATE)
 #define PI_F   3.14159265f
 #define STEPS_PER_BAR 8                 /* eighth notes in 4/4 */
+
+/* ------------------------------------------------------------------ */
+/* Instrument interface                                                */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    float freq;                 /* Hz */
+    float amp;                  /* level, roughly 0..1 */
+    float pan;                  /* -1 .. 1 */
+    int   kind;                 /* instrument-specific: struck = MODAL_*, pad: 1 = bass */
+    float hard, decay, tone, bright;    /* struck instruments: mallet and body */
+} music_note;
+
+enum { MCTL_CUTOFF };           /* controls: pad filter cutoff, Hz */
+
+typedef struct {
+    void (*reset)(void);
+    void (*play)(const music_note *n);
+    void (*release)(void);                  /* let held notes go */
+    void (*control)(int ctl, float value);
+    /* add `frames` stereo frames to out and a mono reverb send to wet */
+    void (*render)(float *out, float *wet, int frames);
+} music_instrument;
+
+static music_instrument pad_inst, struck_inst;    /* defined below */
 
 /* ------------------------------------------------------------------ */
 /* Moods                                                               */
@@ -40,7 +72,9 @@ typedef struct {
     const int  *scale;
     float       bpm;
     float       density;        /* melody notes per step, roughly */
-    int         kind;           /* melody instrument (MODAL_*) */
+    const music_instrument *lead;       /* melody, interludes and bells */
+    const music_instrument *harmony;    /* chords and bass */
+    int         kind;           /* lead's body for the melody (MODAL_*) */
     float       hard, decay, tone, bright;
     float       mel_level;
     int         chords[5];      /* scale degrees of chord roots */
@@ -54,13 +88,13 @@ typedef struct {
 } mood_info;
 
 static const mood_info moods[4] = {
-    { 50, dorian,   76, 0.50f, MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
+    { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
       { 0, 3, 4, 6, 2 }, 5, 2, 0.10f, MODAL_GLASS, 1400, 0.10f, 0.16f, 0.82f },
-    { 45, aeolian,  62, 0.32f, MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
+    { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
       { 0, 5, 3, 4, 6 }, 5, 2, 0.15f, MODAL_GLASS, 1000, 0.12f, 0.18f, 0.85f },
-    { 40, phrygian, 52, 0.18f, MODAL_GLASS,   2500, 2.5f, 0.5f, 0.50f, 0.40f,
+    { 40, phrygian, 52, 0.18f, &struck_inst, &pad_inst, MODAL_GLASS,   2500, 2.5f, 0.5f, 0.50f, 0.40f,
       { 0, 1, 0, 6 },    4, 4, 0.25f, MODAL_BELL,   700, 0.13f, 0.20f, 0.88f },
-    { 36, locrian,  44, 0.08f, MODAL_BELL,    1200, 4.0f, 0.6f, 0.50f, 0.45f,
+    { 36, locrian,  44, 0.08f, &struck_inst, &pad_inst, MODAL_BELL,    1200, 4.0f, 0.6f, 0.50f, 0.45f,
       { 0, 1, 4 },       3, 4, 0.35f, MODAL_PLATE,  450, 0.14f, 0.22f, 0.90f },
 };
 
@@ -68,39 +102,15 @@ static const mood_info moods[4] = {
 /* State                                                               */
 /* ------------------------------------------------------------------ */
 
-#define PAD_SLOTS 10            /* two chords' worth (up to 4 + bass) while crossfading */
-#define STRUCK    8             /* melody, echo, arpeggio and bell voices */
-
-typedef struct {
-    float freq, ph1, ph2, env, target, lp_l, lp_r, level;
-    int   bass;
-} pad_slot;
-
-typedef struct {
-    modal_res    m;
-    modal_mallet e;
-    int          busy;
-    float        gain_l, gain_r;
-    long         age;
-} struck_voice;
-
 static unsigned long rng = 0x9E3779B9UL;
 static int    mood = -1, pending = -1;
 static float  gain, gain_target;
 static long   step_frames, step_pos;
 static int    step, bar;
-static pad_slot     pads[PAD_SLOTS];
-static struck_voice struck[STRUCK];
-static float  lfo;
+static dsp_reverb reverb;
 
-/* reverb: 4 combs + 2 allpasses per side (Freeverb tunings) */
-static const int comb_len[4] = { 1116, 1188, 1277, 1356 };
-static const int ap_len[2]   = { 556, 441 };
-#define STEREO_SPREAD 23
-static float comb_buf[2][4][1356 + STEREO_SPREAD];
-static float ap_buf[2][2][556 + STEREO_SPREAD];
-static int   comb_pos[2][4], ap_pos[2][2];
-static float comb_filt[2][4];
+static const music_instrument *const instruments[] = { &pad_inst, &struck_inst };
+#define N_INSTRUMENTS ((int)(sizeof instruments / sizeof instruments[0]))
 
 static unsigned long
 xrand(void)
@@ -132,11 +142,33 @@ degree_note(const mood_info *mi, int deg, int octave)
 }
 
 /* ------------------------------------------------------------------ */
-/* Voices                                                              */
+/* Instrument: pad (and bass)                                          */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Each chord note is two detuned triangles through a lowpass whose
+ * cutoff breathes on a slow LFO; a bass note is a plain sine.  Notes
+ * swell in and, once released, fade out under the next chord.
+ */
+
+#define PAD_SLOTS 10            /* two chords' worth (up to 4 + bass) while crossfading */
+
+typedef struct {
+    float freq, ph1, ph2, env, target, lp_l, lp_r, level;
+    int   bass;
+} pad_slot;
+
+static pad_slot pads[PAD_SLOTS];
+static float    pad_lfo, pad_cut = 1000;
+
 static void
-pad_note(float freq, float level, int bass)
+pad_reset(void)
+{
+    memset(pads, 0, sizeof pads);
+}
+
+static void
+pad_play(const music_note *n)
 {
     int i, pick = -1;
 
@@ -155,17 +187,17 @@ pad_note(float freq, float level, int bass)
         if (pick < 0)
             return;
     }
-    pads[pick].freq = freq;
-    pads[pick].level = level;
+    pads[pick].freq = n->freq;
+    pads[pick].level = n->amp;
     pads[pick].target = 1;
     pads[pick].env = 0;
-    pads[pick].bass = bass;
+    pads[pick].bass = n->kind == 1;
     pads[pick].ph1 = frand();
     pads[pick].ph2 = frand();
 }
 
 static void
-pads_release(void)
+pad_release(void)
 {
     int i;
 
@@ -174,8 +206,89 @@ pads_release(void)
 }
 
 static void
-strike(int kind, float freq, float amp, float hard, float decay, float tone,
-       float bright, float pan)
+pad_control(int ctl, float value)
+{
+    if (ctl == MCTL_CUTOFF)
+        pad_cut = value;
+}
+
+static void
+pad_render(float *out, float *wet, int frames)
+{
+    float cut = 1 - (float)exp(-2 * PI_F * pad_cut / RATE);
+    float env_rate = 3.0f / (RATE * 1.2f);     /* swell, ~1.2 s */
+    int i, k;
+
+    for (i = 0; i < frames; i++) {
+        float dl = 0, dr = 0, c;
+        pad_lfo += 0.07f / RATE;
+        if (pad_lfo >= 1)
+            pad_lfo -= 1;
+        c = cut * (0.8f + 0.2f * (float)sin(2 * PI_F * pad_lfo));
+        for (k = 0; k < PAD_SLOTS; k++) {
+            pad_slot *p = &pads[k];
+            float a, b;
+            if (p->env < 1e-5f && p->target == 0)
+                continue;
+            p->env += (p->target - p->env) * env_rate;
+            if (p->bass) {
+                p->ph1 += p->freq / RATE;
+                if (p->ph1 >= 1)
+                    p->ph1 -= 1;
+                a = (float)sin(2 * PI_F * p->ph1) * p->env * p->level;
+                dl += a;
+                dr += a;
+                continue;
+            }
+            p->ph1 += p->freq * 1.003f / RATE;
+            p->ph2 += p->freq * 0.997f / RATE;
+            if (p->ph1 >= 1)
+                p->ph1 -= 1;
+            if (p->ph2 >= 1)
+                p->ph2 -= 1;
+            a = p->ph1 < 0.5f ? 4 * p->ph1 - 1 : 3 - 4 * p->ph1;
+            b = p->ph2 < 0.5f ? 4 * p->ph2 - 1 : 3 - 4 * p->ph2;
+            p->lp_l += c * ((0.7f * a + 0.3f * b) - p->lp_l) + 1e-20f;
+            p->lp_r += c * ((0.3f * a + 0.7f * b) - p->lp_r) + 1e-20f;
+            dl += p->lp_l * p->env * p->level;
+            dr += p->lp_r * p->env * p->level;
+        }
+        out[i * 2] += dl;
+        out[i * 2 + 1] += dr;
+        wet[i] += (dl + dr) * 0.3f;
+    }
+}
+
+static music_instrument pad_inst = {
+    pad_reset, pad_play, pad_release, pad_control, pad_render
+};
+
+/* ------------------------------------------------------------------ */
+/* Instrument: struck (modal) voices                                   */
+/* ------------------------------------------------------------------ */
+
+/* Mallet on a modal body (modal.c); the note's kind picks the body. */
+
+#define STRUCK    8             /* melody, echo, arpeggio and bell voices */
+
+typedef struct {
+    modal_res    m;
+    modal_mallet e;
+    int          busy;
+    float        gain_l, gain_r;
+    long         age;
+} struck_voice;
+
+static struck_voice struck[STRUCK];
+
+static void
+struck_reset(void)
+{
+    memset(struck, 0, sizeof struck);
+}
+
+static void
+struck_play(const music_note *n)
 {
     modal_params p;
     struck_voice *v = NULL;
@@ -192,20 +305,90 @@ strike(int kind, float freq, float amp, float hard, float decay, float tone,
             if (struck[i].age > v->age)
                 v = &struck[i];
     }
-    p.freq = freq;
-    p.decay = decay;
-    p.tone = tone;
+    p.freq = n->freq;
+    p.decay = n->decay;
+    p.tone = n->tone;
     p.position = 0.15f + 0.2f * frand();
-    p.bright = bright;
+    p.bright = n->bright;
     p.stretch = 0;
     p.modes = 10;
-    modal_setup(&v->m, kind, &p, RATE, 0);
+    modal_setup(&v->m, n->kind, &p, RATE, 0);
     memset(&v->e, 0, sizeof v->e);
-    mallet_strike(&v->e, amp, hard, RATE);
-    v->gain_l = (float)sqrt(0.5f - pan * 0.5f);
-    v->gain_r = (float)sqrt(0.5f + pan * 0.5f);
+    mallet_strike(&v->e, n->amp, n->hard, RATE);
+    v->gain_l = (float)sqrt(0.5f - n->pan * 0.5f);
+    v->gain_r = (float)sqrt(0.5f + n->pan * 0.5f);
     v->busy = 1;
     v->age = 0;
+}
+
+static void
+struck_release(void)
+{
+    /* struck notes ring out on their own */
+}
+
+static void
+struck_control(int ctl, float value)
+{
+    (void)ctl;
+    (void)value;
+}
+
+static void
+struck_render(float *out, float *wet, int frames)
+{
+    int i, k;
+
+    for (k = 0; k < STRUCK; k++) {
+        struck_voice *v = &struck[k];
+        if (!v->busy)
+            continue;
+        for (i = 0; i < frames; i++) {
+            float y = modal_tick(&v->m, mallet_tick(&v->e)) * 0.35f;
+            out[i * 2] += y * v->gain_l;
+            out[i * 2 + 1] += y * v->gain_r;
+            wet[i] += y;
+            if ((++v->age & 1023) == 0 && !modal_active(&v->m)) {
+                v->busy = 0;
+                break;
+            }
+        }
+    }
+}
+
+static music_instrument struck_inst = {
+    struck_reset, struck_play, struck_release, struck_control, struck_render
+};
+
+/* strike a note on the mood's lead instrument */
+static void
+strike(const mood_info *mi, int kind, float freq, float amp, float hard, float decay,
+       float tone, float bright, float pan)
+{
+    music_note n;
+
+    n.freq = freq;
+    n.amp = amp;
+    n.pan = pan;
+    n.kind = kind;
+    n.hard = hard;
+    n.decay = decay;
+    n.tone = tone;
+    n.bright = bright;
+    mi->lead->play(&n);
+}
+
+/* hold a chord note (or the bass) on the mood's harmony instrument */
+static void
+pad_note(const mood_info *mi, float freq, float level, int bass)
+{
+    music_note n;
+
+    memset(&n, 0, sizeof n);
+    n.freq = freq;
+    n.amp = level;
+    n.kind = bass;
+    mi->harmony->play(&n);
 }
 
 /* ------------------------------------------------------------------ */
@@ -273,12 +456,12 @@ new_chord(const mood_info *mi, int force_tonic)
         while (deg == chord_deg && tries++ < 8)
             deg = mi->chords[xrand() % (unsigned long)mi->nchords];
     chord_deg = deg;
-    pads_release();
+    mi->harmony->release();
     notes = frand() < seventh_prob[mi - moods] ? 4 : 3;
     level = notes == 4 ? mi->pad_level * 0.8f : mi->pad_level;
     for (k = 0; k < notes; k++)
-        pad_note(midi_hz(degree_note(mi, deg + 2 * k, 1)), level, 0);
-    pad_note(midi_hz(degree_note(mi, deg, 0)), mi->bass_level, 1);
+        pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, 0);
+    pad_note(mi, midi_hz(degree_note(mi, deg, 0)), mi->bass_level, 1);
 }
 
 static int
@@ -509,7 +692,7 @@ start_phrase(const mood_info *mi)
 static void
 play_note(const mood_info *mi, int deg, float amp)
 {
-    strike(mi->kind, midi_hz(degree_note(mi, deg, 1)), mi->mel_level * amp,
+    strike(mi, mi->kind, midi_hz(degree_note(mi, deg, 1)), mi->mel_level * amp,
            mi->hard * (0.8f + 0.4f * frand()), mi->decay, mi->tone, mi->bright,
            (frand() - 0.5f) * 0.6f);
 }
@@ -557,7 +740,7 @@ melody_step(const mood_info *mi)
     } else if (phrase_kind == P_INTERLUDE) {   /* arpeggiate the chord, softly */
         int every = mi->density > 0.25f ? 2 : 4;
         if (phrase_step % every == 0)
-            strike(mi->kind,
+            strike(mi, mi->kind,
                    midi_hz(degree_note(mi, chord_deg + arp[(phrase_step / every) % 8], 1)),
                    mi->mel_level * 0.35f, mi->hard * 0.6f, mi->decay, mi->tone,
                    mi->bright * 0.8f, (frand() - 0.5f) * 0.8f);
@@ -589,8 +772,10 @@ on_step(void)
         if (pending != mood) {
             mood = pending;
             if (mood < 0) {
+                int k;
                 gain_target = 0;
-                pads_release();
+                for (k = 0; k < N_INSTRUMENTS; k++)
+                    instruments[k]->release();
                 return;
             }
             gain_target = 1;
@@ -606,45 +791,13 @@ on_step(void)
             new_chord(&moods[mood], 0);
         if (mood >= 0 && frand() < moods[mood].bell_prob) {
             mi = &moods[mood];
-            strike(mi->bell_kind,
+            strike(mi, mi->bell_kind,
                    midi_hz(degree_note(mi, chord_deg + (xrand() & 1 ? 4 : 0), 2)),
                    0.25f, 2000, 3.5f, 0.5f, 0.5f, (frand() - 0.5f));
         }
     }
     if (mood >= 0)
         melody_step(&moods[mood]);
-}
-
-/* ------------------------------------------------------------------ */
-/* Reverb                                                              */
-/* ------------------------------------------------------------------ */
-
-static float
-reverb_side(int s, float in, float fb)
-{
-    float out = 0;
-    int k;
-
-    for (k = 0; k < 4; k++) {
-        int len = comb_len[k] + s * STEREO_SPREAD;
-        float *b = comb_buf[s][k];
-        float y = b[comb_pos[s][k]];
-        comb_filt[s][k] = y * 0.7f + comb_filt[s][k] * 0.3f;
-        b[comb_pos[s][k]] = in + comb_filt[s][k] * fb;
-        if (++comb_pos[s][k] >= len)
-            comb_pos[s][k] = 0;
-        out += y;
-    }
-    for (k = 0; k < 2; k++) {
-        int len = ap_len[k] + s * STEREO_SPREAD;
-        float *b = ap_buf[s][k];
-        float y = b[ap_pos[s][k]];
-        b[ap_pos[s][k]] = out + y * 0.5f;
-        out = y - out;
-        if (++ap_pos[s][k] >= len)
-            ap_pos[s][k] = 0;
-    }
-    return out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -670,13 +823,12 @@ music_reset(unsigned long seed)
     form_n = form_pos = 0;
     rest_left = 0;
     memset(echoes, 0, sizeof echoes);
-    memset(pads, 0, sizeof pads);
-    memset(struck, 0, sizeof struck);
-    memset(comb_buf, 0, sizeof comb_buf);
-    memset(ap_buf, 0, sizeof ap_buf);
-    memset(comb_filt, 0, sizeof comb_filt);
-    memset(comb_pos, 0, sizeof comb_pos);
-    memset(ap_pos, 0, sizeof ap_pos);
+    {
+        int k;
+        for (k = 0; k < N_INSTRUMENTS; k++)
+            instruments[k]->reset();
+    }
+    dsp_reverb_init(&reverb, moods[0].reverb_fb, 0.3f);
 }
 
 void
@@ -685,90 +837,56 @@ music_set_mood(int m)
     pending = m < -1 ? -1 : m > 3 ? 3 : m;
 }
 
+/* sub-block size: notes still start on the exact frame of their step */
+#define BLOCK 256
+
 void
-music_render(long *acc, int frames, int volume)
+music_render(float *dry, float *send, int frames)
 {
     const mood_info *mi = &moods[mood >= 0 ? mood : pending >= 0 ? pending : 0];
-    float cut = 1 - (float)exp(-2 * PI_F * mi->pad_cut / RATE);
-    float env_rate = 1.0f / (RATE * 1.2f);     /* pad swell, ~1.2 s */
     float glide = 1.0f / (RATE * 1.5f);        /* overall fade */
-    float scale = 32767.0f * 0.5f * (float)volume / 100.0f;
-    int i, k;
+    float out[BLOCK * 2], wet[BLOCK];
+    int pos = 0, i, k;
 
+    (void)send;                                 /* the music has its own reverb */
     if (mood < 0 && pending < 0 && gain <= 0)
         return;                                 /* silent and idle */
-    for (i = 0; i < frames; i++) {
-        float dl = 0, dr = 0, wet_in, wl, wr, c;
+    while (pos < frames) {
+        int n;
 
-        if (step_pos-- <= 0) {
-            step_pos = step_frames;
+        if (step_pos <= 0) {                    /* the next eighth note */
+            step_pos = step_frames + 1;
             on_step();
             if (++step >= STEPS_PER_BAR) {
                 step = 0;
                 bar++;
             }
+            mi = &moods[mood >= 0 ? mood : pending >= 0 ? pending : 0];
         }
-        /* overall fade in/out */
-        if (gain < gain_target)
-            gain = gain + glide > gain_target ? gain_target : gain + glide;
-        else if (gain > gain_target)
-            gain = gain - glide < gain_target ? gain_target : gain - glide;
-
-        /* pad + bass: two detuned triangles per note, lowpassed */
-        lfo += 0.07f / RATE;
-        if (lfo >= 1)
-            lfo -= 1;
-        c = cut * (0.8f + 0.2f * (float)sin(2 * PI_F * lfo));
-        for (k = 0; k < PAD_SLOTS; k++) {
-            pad_slot *p = &pads[k];
-            float a, b;
-            if (p->env < 1e-5f && p->target == 0)
-                continue;
-            p->env += (p->target - p->env) * env_rate * 3;
-            if (p->bass) {
-                p->ph1 += p->freq / RATE;
-                if (p->ph1 >= 1)
-                    p->ph1 -= 1;
-                a = (float)sin(2 * PI_F * p->ph1) * p->env * p->level;
-                dl += a;
-                dr += a;
-                continue;
-            }
-            p->ph1 += p->freq * 1.003f / RATE;
-            p->ph2 += p->freq * 0.997f / RATE;
-            if (p->ph1 >= 1)
-                p->ph1 -= 1;
-            if (p->ph2 >= 1)
-                p->ph2 -= 1;
-            a = p->ph1 < 0.5f ? 4 * p->ph1 - 1 : 3 - 4 * p->ph1;
-            b = p->ph2 < 0.5f ? 4 * p->ph2 - 1 : 3 - 4 * p->ph2;
-            p->lp_l += c * ((0.7f * a + 0.3f * b) - p->lp_l) + 1e-20f;
-            p->lp_r += c * ((0.3f * a + 0.7f * b) - p->lp_r) + 1e-20f;
-            dl += p->lp_l * p->env * p->level;
-            dr += p->lp_r * p->env * p->level;
+        n = frames - pos;
+        if (n > step_pos)
+            n = (int)step_pos;
+        if (n > BLOCK)
+            n = BLOCK;
+        memset(out, 0, (size_t)n * 2 * sizeof(float));
+        memset(wet, 0, (size_t)n * sizeof(float));
+        for (k = 0; k < N_INSTRUMENTS; k++) {
+            instruments[k]->control(MCTL_CUTOFF, mi->pad_cut);
+            instruments[k]->render(out, wet, n);
         }
-        wet_in = (dl + dr) * 0.3f;
-
-        /* struck voices */
-        for (k = 0; k < STRUCK; k++) {
-            struck_voice *v = &struck[k];
-            float y;
-            if (!v->busy)
-                continue;
-            y = modal_tick(&v->m, mallet_tick(&v->e)) * 0.35f;
-            dl += y * v->gain_l;
-            dr += y * v->gain_r;
-            wet_in += y;
-            if ((++v->age & 1023) == 0 && !modal_active(&v->m))
-                v->busy = 0;
+        reverb.feedback = mi->reverb_fb;
+        for (i = 0; i < n; i++) {
+            float wl, wr;
+            /* overall fade in/out */
+            if (gain < gain_target)
+                gain = gain + glide > gain_target ? gain_target : gain + glide;
+            else if (gain > gain_target)
+                gain = gain - glide < gain_target ? gain_target : gain - glide;
+            dsp_reverb_tick(&reverb, wet[i] * 0.04f, &wl, &wr);
+            dry[(pos + i) * 2]     += (out[i * 2] + wl * 1.2f) * gain * 0.5f;
+            dry[(pos + i) * 2 + 1] += (out[i * 2 + 1] + wr * 1.2f) * gain * 0.5f;
         }
-
-        wet_in = wet_in * 0.04f + 1e-20f;
-        wl = reverb_side(0, wet_in, mi->reverb_fb);
-        wr = reverb_side(1, wet_in, mi->reverb_fb);
-        dl = (dl + wl * 1.2f) * gain;
-        dr = (dr + wr * 1.2f) * gain;
-        acc[i * 2]     += (long)(dl * scale);
-        acc[i * 2 + 1] += (long)(dr * scale);
+        step_pos -= n;
+        pos += n;
     }
 }

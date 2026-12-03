@@ -11,7 +11,7 @@ add_executable(rogue WIN32
     new_level.c options.c pack.c passages.c potions.c rings.c rip.c rooms.c
     save.c scrolls.c state.c sticks.c things.c vers.c weapons.c wizard.c xcrypt.c
     windows/screen.c windows/display.c windows/filedialog.c
-    sound/sound.c sound/music.c sound/modal.c sound/sound_win32.c
+    sound/sound.c sound/mixer.c sound/dsp.c sound/music.c sound/modal.c sound/sound_win32.c
 )
 set_target_properties(rogue PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 target_include_directories(rogue PRIVATE windows sound)

@@ -1,7 +1,7 @@
 /*
  * sound.h -- event-driven sound effects for Rogue.
  *
- * Standalone module: not yet linked into the game.  See sound/README.md.
+ * See sound/README.md.
  *
  * The game only ever calls snd_play(SND_xxx).  Which file plays, how
  * overlapping sounds are mixed, and whether audio exists at all on this
@@ -63,8 +63,29 @@ int         snd_init(const char *dir);
  */
 int         snd_init_default(void);
 void        snd_shutdown(void);
+/*
+ * Offline: load like snd_init but open no device; snd_render then mixes
+ * the next `frames` stereo frames into out, and time (rate limits,
+ * combat staggering) follows the frames rendered.  For tests and tools.
+ */
+int         snd_init_offline(const char *dir);
+void        snd_render(short *out, int frames);
 
 void        snd_play(snd_event ev);
+
+/*
+ * A live, physically modelled strike on the effects bus, made at the
+ * moment it is called rather than read from a file, so every hit can be
+ * tuned to what was hit: the body (wood, skin, metal...), its pitch, how
+ * long it rings, how hard the striker was (Hz: ~300 felt .. ~8000
+ * steel), loudness 0..1 and pan -100..100.  See modal.h for the bodies.
+ */
+typedef enum {
+    SND_BODY_STRING, SND_BODY_BAR, SND_BODY_MARIMBA, SND_BODY_DRUM,
+    SND_BODY_PLATE, SND_BODY_BELL, SND_BODY_GLASS, SND_BODIES
+} snd_body;
+void        snd_strike(snd_body body, float freq_hz, float decay_s,
+                       float hardness_hz, float amp, int pan);
 
 /* master volume, 0..100 (default 80); 0 or enabled==0 mutes */
 void        snd_set_volume(int volume);

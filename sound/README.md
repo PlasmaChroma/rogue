@@ -8,14 +8,16 @@ uses it (see "Integration" below), and it also builds and runs on its own.
 | File | Purpose |
 |---|---|
 | `sound.h` | Public API. The only header the game would include. |
-| `sound.c` | Portable core: WAV loader, event table, mixer, ambience scheduler. |
+| `sound.c` | Portable core: WAV loader, event table, ambience scheduler, live strikes, settings. |
+| `mixer.c/.h` | Float mixer: voices (samples or live generators), effects/ambience/music buses, room reverb. |
+| `dsp.c/.h` | DSP building blocks: one-pole, biquad filters and EQ, delay, reverb. |
 | `sound_backend.h` | Contract between the mixer and a platform audio device. |
 | `sound_win32.c` | waveOut device (winmm only, no third-party code). |
 | `sound_null.c` | No-audio backend for the Unix curses build; every call is a no-op. |
 | `modal.c/.h` | Small modal (physical-model) synth: struck strings, bars, marimba bars, drum heads, plates, bells, glass. |
 | `music.c/.h` | Procedural background music, rendered in the mixer. |
 | `tools/gen_placeholders.c` | Synthesizes original placeholder WAVs for every event and ambience slot. |
-| `tools/snd_demo.c` | Console test bench. **Plays audio out loud** (except `check`, `silent` and `musicwav`). |
+| `tools/snd_demo.c` | Console test bench. **Plays audio out loud** (except `check`, `silent`, `musicwav` and `render`). |
 | `tools/import_kenney.ps1` | Converts the two Kenney packs into `assets/kenney/`. |
 | `assets/kenney/` | Real CC0 sounds for 16 events plus 2 ambience kinds (see below). |
 | `assets/placeholder/` | Output of `gen_placeholders` (git-ignored; regenerate any time). Fills every gap. |
@@ -33,10 +35,49 @@ sound\build\Release\snd_demo.exe sound\assets\placeholder descend 15  # ambience
 sound\build\Release\snd_demo.exe sound\assets\placeholder amb 18 60   # hold one depth
 sound\build\Release\snd_demo.exe sound\assets\placeholder silent 60  # soak test at volume 0
 sound\build\Release\snd_demo.exe musicwav music.wav 45                 # music for each depth -> WAV
+sound\build\Release\snd_demo.exe render sound\assets\placeholder session.wav  # scripted game -> WAV
 ```
+
+`musicwav` and `render` use no audio device and print the peak and RMS of
+each part, so a change to the mix can be checked without listening.
 
 (`cmake` here is the one that ships with Visual Studio; `build.ps1` shows how
 to find it with `vswhere`.)
+
+## How it fits together
+
+```
+game ── snd_play / snd_strike / snd_ambience ──► sound.c
+                                                  │ starts voices, schedules ambience
+                                                  ▼
+          voices (sample or generator) ──► bus: effects ─┐
+          ambience beds + one-shots    ──► bus: ambience ├─► bus gains ─► master ─► device
+          music.c (own reverb)         ──► bus: music ───┘        ▲
+                     every voice and bus can send ──► room reverb ┘
+```
+
+- **Voices** (`mixer.c`) are either a recorded sample, played back with
+  pitch, or a **generator**: a function that synthesizes the sound while it
+  plays (`snd_strike` uses one to ring a modal body live). Each voice has
+  gain, pan, an optional lowpass (used for distance), a start delay, a
+  priority and a send to the room reverb.
+- **Buses:** effects, ambience and music. The volume sliders are the bus
+  gains, and a gain change glides over 30 ms, so it never clicks.
+  `mix_set_bus_gain(bus, gain, seconds)` is all that ducking would need.
+- **Room reverb:** one shared reverb that follows the depth (bigger and
+  darker further down). Nothing is sent to it yet, so every sound is as
+  recorded. `event_send` in `sound.c`, or the `send` of any voice, turns it on.
+  The send is taken after the bus gain, so a quiet bus also has quiet reverb.
+- **DSP** (`dsp.c`): every block keeps its state in a struct, so there can
+  be as many as needed. The blocks are one-pole lowpass and highpass;
+  biquad lowpass, highpass, bandpass, notch, peak and shelves (RBJ); a
+  damped feedback delay; and the Freeverb-style reverb.
+- **Music instruments** (`music.c`): the composer hands notes to
+  instruments. Each instrument is a set of functions (reset, play, release,
+  control, render), and each mood names which instruments it uses. The
+  current ones are a pad with bass, and struck modal voices. A new
+  instrument means writing those functions and adding one line to the mood
+  table. Notes still start on the exact frame of their beat.
 
 ## API
 
@@ -47,14 +88,19 @@ snd_ambience(level);         /* call on every level change; 0 = fade out */
 snd_set_volume(80);          /* master, 0..100 */
 snd_set_ambience_volume(60); /* ambience relative to master */
 snd_set_enabled(0);          /* mute */
+snd_strike(SND_BODY_PLATE, 440, 0.6f, 5000, 0.5f, -30);  /* a live hit: body, Hz,
+                                decay s, mallet hardness Hz, level, pan */
 snd_shutdown();
+
+snd_init_offline("sounds");  /* tools and tests: no device... */
+snd_render(buf, frames);     /* ...pull the mix yourself; time follows the frames */
 ```
 
 Every call is safe if `snd_init` failed, so the game never has to check.
 
 ### Behaviour built into the mixer
 
-- **16 voices**, software mixed at 44.1 kHz stereo. When all are busy, a new
+- **24 voices**, software mixed in float at 44.1 kHz stereo. When all are busy, a new
   sound steals the lowest-priority voice (ambience is lowest; death/win highest).
 - **Variants:** `player_hit.wav`, `player_hit_1.wav` .. `player_hit_8.wav` all
   load as alternatives. One is picked at random, never the same one twice in a row.
@@ -176,8 +222,8 @@ Each phrase starts on a tone of the chord playing at the time, and accents
 lean into the harmony. Rests between phrases are longer deeper down. Now and
 then a bell marks a bar. A new depth opens with an interlude. A mood change
 waits for the next bar line, and depth 0 (death) fades the music out.
-Everything goes through a small Freeverb-style reverb (4 combs and 2
-allpasses per side). It costs about 1% of one CPU core.
+Everything goes through its own Freeverb-style reverb from `dsp.c` (4 combs
+and 2 allpasses per side). It costs about 1% of one CPU core.
 
 ## In-game settings
 
@@ -203,9 +249,11 @@ to a `;`-separated folder list.
 
 The notes below record where everything went:
 
-1. **CMakeLists.txt:** add `sound/sound.c sound/sound_win32.c` to the
-   `rogue` target, add `sound` to the include dirs, and link `winmm`.
-   (Unix: add `sound/sound.c sound/sound_null.c` to the Makefile.)
+1. **CMakeLists.txt:** add `sound/sound.c sound/mixer.c sound/dsp.c
+   sound/music.c sound/modal.c sound/sound_win32.c` to the `rogue` target,
+   add `sound` to the include dirs, and link `winmm`.
+   (Unix: the same files, with `sound/sound_null.c` instead of
+   `sound/sound_win32.c`, in the Makefile.)
 2. **Startup/shutdown.** `snd_init_default()` loads each event from the first
    matching pack in this order: custom, modeled, Kenney, placeholder.
    The modeled pack contains three takes each for bow release, player hit,

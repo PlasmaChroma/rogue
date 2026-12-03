@@ -6,7 +6,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(rogue_sound LANGUAGES C)
 
-add_library(rogue_sound STATIC sound.c music.c modal.c sound_win32.c sound_null.c)
+add_library(rogue_sound STATIC sound.c mixer.c dsp.c music.c modal.c sound_win32.c sound_null.c)
 target_include_directories(rogue_sound PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
     target_compile_definitions(rogue_sound PRIVATE _CRT_SECURE_NO_WARNINGS)

@@ -10,6 +10,10 @@
  *     snd_demo <sound-dir> silent [secs]             soak test at volume 0
  *     snd_demo musicwav <out.wav> [secs-per-mood]    render the music for
  *         each depth mood into a WAV file (no audio device; prints levels)
+ *     snd_demo render <sound-dir> <out.wav>          render a scripted game
+ *         session (every event, fights and live strikes on each depth, then
+ *         death) through the full mixer into a WAV file, with no audio
+ *         device; prints the levels of each part
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,51 +37,161 @@ put16(FILE *fp, unsigned v) { fputc((int)(v & 255), fp); fputc((int)((v >> 8) & 
 static void
 put32(FILE *fp, unsigned long v) { put16(fp, (unsigned)(v & 0xFFFF)); put16(fp, (unsigned)(v >> 16)); }
 
+/* WAV header for `frames` stereo 16-bit frames; NULL on failure */
+static FILE *
+wav_open(const char *path, long frames)
+{
+    FILE *fp = fopen(path, "wb");
+
+    if (fp == NULL) {
+        perror(path);
+        return NULL;
+    }
+    fwrite("RIFF", 1, 4, fp); put32(fp, 36 + (unsigned long)frames * 4);
+    fwrite("WAVEfmt ", 1, 8, fp); put32(fp, 16);
+    put16(fp, 1); put16(fp, 2); put32(fp, SND_RATE); put32(fp, SND_RATE * 4UL);
+    put16(fp, 4); put16(fp, 16);
+    fwrite("data", 1, 4, fp); put32(fp, (unsigned long)frames * 4);
+    return fp;
+}
+
+/* levels of one stretch of output */
+typedef struct { long peak; double sq; long frames, clipped; } levels;
+
+static void
+measure(levels *lv, const short *buf, int frames)
+{
+    int i;
+
+    for (i = 0; i < frames * 2; i++) {
+        long a = buf[i] < 0 ? -(long)buf[i] : buf[i];
+        if (a > lv->peak)
+            lv->peak = a;
+        if (a >= 32767)
+            lv->clipped++;
+        lv->sq += (double)buf[i] * buf[i];
+    }
+    lv->frames += frames;
+}
+
+static void
+print_levels(const char *name, levels *lv)
+{
+    printf("  %-16s peak %6ld  rms %7.0f%s\n", name, lv->peak,
+           lv->frames ? sqrt(lv->sq / (2.0 * lv->frames)) : 0.0,
+           lv->clipped ? "  CLIPS" : "");
+    memset(lv, 0, sizeof *lv);
+}
+
 /* offline: run the music engine for each mood, write it to a WAV file */
 static int
 music_wav(const char *path, int secs)
 {
-    static long acc[1024 * 2];
+    static float dry[1024 * 2], send[1024 * 2];
+    static short buf[1024 * 2];
     static const char *const names[] = { "shallow", "deep", "abyss", "depths", "fadeout" };
-    FILE *fp = fopen(path, "wb");
     long frames = (long)secs * SND_RATE, done, total = 4 * frames + 4L * SND_RATE;
+    FILE *fp = wav_open(path, total);
+    levels lv;
     int mood, i;
     clock_t t0 = clock();
 
-    if (fp == NULL) {
-        perror(path);
+    if (fp == NULL)
         return 1;
-    }
-    fwrite("RIFF", 1, 4, fp); put32(fp, 36 + (unsigned long)total * 4);
-    fwrite("WAVEfmt ", 1, 8, fp); put32(fp, 16);
-    put16(fp, 1); put16(fp, 2); put32(fp, SND_RATE); put32(fp, SND_RATE * 4UL);
-    put16(fp, 4); put16(fp, 16);
-    fwrite("data", 1, 4, fp); put32(fp, (unsigned long)total * 4);
+    memset(&lv, 0, sizeof lv);
     music_reset(12345);
     for (mood = 0; mood <= 4; mood++) {
-        long peak = 0, len = mood < 4 ? frames : 4L * SND_RATE;
-        double sq = 0;
+        long len = mood < 4 ? frames : 4L * SND_RATE;
         music_set_mood(mood < 4 ? mood : -1);       /* last: fade out */
         for (done = 0; done < len; done += 1024) {
             int n = len - done < 1024 ? (int)(len - done) : 1024;
-            memset(acc, 0, sizeof acc);
-            music_render(acc, n, 100);
+            memset(dry, 0, sizeof dry);
+            music_render(dry, send, n);
             for (i = 0; i < n * 2; i++) {
-                long v = acc[i] * 80 / 100;         /* default master volume */
-                long a = v < 0 ? -v : v;
-                if (a > peak) peak = a;
-                sq += (double)v * v;
-                v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
-                put16(fp, (unsigned)(short)v & 0xFFFF);
+                float v = dry[i] * 0.8f * 32768.0f;    /* default master volume */
+                buf[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
             }
+            measure(&lv, buf, n);
+            fwrite(buf, sizeof(short), (size_t)n * 2, fp);
         }
-        printf("  %-8s peak %6ld  rms %7.0f%s\n",
-               names[mood],
-               peak, sqrt(sq / (2.0 * len)), peak > 32767 ? "  CLIPS" : "");
+        print_levels(names[mood], &lv);
     }
     fclose(fp);
     printf("wrote %s: %.0f s of audio in %.2f s CPU\n", path, (double)total / SND_RATE,
            (double)(clock() - t0) / CLOCKS_PER_SEC);
+    return 0;
+}
+
+/* offline: a scripted session through snd_init_offline / snd_render */
+static FILE  *render_fp;
+static levels render_lv;
+static long   render_total;
+
+static void
+render_for(double secs)
+{
+    static short buf[512 * 2];
+    long n = (long)(secs * SND_RATE);
+
+    while (n > 0) {
+        int k = n > 512 ? 512 : (int)n;
+        snd_render(buf, k);
+        measure(&render_lv, buf, k);
+        fwrite(buf, sizeof(short), (size_t)k * 2, render_fp);
+        n -= k;
+        render_total += k;
+    }
+}
+
+static int
+render_session(const char *dir, const char *path)
+{
+    static const int depths[] = { 1, 8, 15, 22 };
+    char name[32];
+    clock_t t0 = clock();
+    int ev, d, i;
+
+    if (!snd_init_offline(dir) || (render_fp = wav_open(path, 0)) == NULL)
+        return 1;
+    for (ev = 0; ev < SND_COUNT; ev++) {
+        snd_play((snd_event)ev);
+        render_for(ev >= SND_DEATH ? 1.9 : 0.7);
+    }
+    print_levels("every event", &render_lv);
+    for (d = 0; d < 4; d++) {
+        snd_ambience(depths[d]);
+        snd_play(SND_STAIRS);
+        render_for(3);
+        for (i = 0; i < 4; i++) {           /* a fight: blows a beat apart */
+            snd_play(SND_PLAYER_HIT);
+            snd_play(SND_MONSTER_MISS);
+            snd_play(SND_MONSTER_HIT);
+            render_for(1.2);
+            /* live strikes: a blade on a shield, a club on a hide */
+            snd_strike(SND_BODY_PLATE, 420.0f + 60.0f * i, 0.6f, 5000, 0.5f, -30);
+            render_for(0.4);
+            snd_strike(SND_BODY_DRUM, 110.0f, 0.3f, 900, 0.7f, 30);
+            render_for(1.4);
+        }
+        snd_play(SND_MONSTER_DIE);
+        snd_play(SND_GOLD);
+        render_for(8);
+        sprintf(name, "depth %d", depths[d]);
+        print_levels(name, &render_lv);
+    }
+    snd_ambience(0);
+    snd_play(SND_DEATH);
+    render_for(5);
+    print_levels("death, fade out", &render_lv);
+    snd_shutdown();
+    /* now that the length is known, fix up the header */
+    fseek(render_fp, 4, SEEK_SET);
+    put32(render_fp, 36 + (unsigned long)render_total * 4);
+    fseek(render_fp, 40, SEEK_SET);
+    put32(render_fp, (unsigned long)render_total * 4);
+    fclose(render_fp);
+    printf("wrote %s: %.0f s of audio in %.2f s CPU\n", path,
+           (double)render_total / SND_RATE, (double)(clock() - t0) / CLOCKS_PER_SEC);
     return 0;
 }
 
@@ -105,6 +219,8 @@ main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);       /* keep progress visible in pipes */
     if (argc > 2 && strcmp(argv[1], "musicwav") == 0)
         return music_wav(argv[2], argc > 3 ? atoi(argv[3]) : 45);
+    if (argc > 3 && strcmp(argv[1], "render") == 0)
+        return render_session(argv[2], argv[3]);
     if (argc < 2) {
         fprintf(stderr, "usage: %s <sound-dir> [all|fight|check|descend [s]|amb <depth> [s]|<event>]\n",
                 argv[0]);
