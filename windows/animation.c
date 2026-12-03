@@ -339,15 +339,15 @@ void draw_combat(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
         int tile_top = grid.top + popup->row * grid.height;
         int x = grid.left + popup->col * grid.width + grid.width / 2;
         int label_height = font->tmHeight + 2;
-        int dr = popup->dr, dc = popup->dc;
-        if (!dr && !dc)
+        int dr = popup->dr, dcol = popup->dc;
+        if (!dr && !dcol)
             dr = popup->incoming ? 1 : -1;
         int half_width = (extent.cx + 5) / 2;
         int direction = dr ? dr : (popup->incoming ? 1 : -1);
         int top = tile_top + (grid.height - label_height) / 2 + dr * label_height / 2;
         /* Start on the target's outward edge, then drift away from the pair. */
-        x += dc * half_width;
-        x += dc * age * grid.width * 4 / (5 * combat_lifetime_ms);
+        x += dcol * half_width;
+        x += dcol * age * grid.width * 4 / (5 * combat_lifetime_ms);
         top += dr * age * grid.height * 4 / (5 * combat_lifetime_ms);
         RECT bounds = {x - half_width, top, x + half_width, top + label_height};
         if (!place_combat_label(&bounds, dungeon, placed, placed_count, direction, 2 * grid.width))
