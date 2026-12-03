@@ -19,7 +19,12 @@
  */
 #define MAXMSG	(NUMCOLS - sizeof "--More--")
 
+#ifdef ROGUE_WIN_SCREEN
+static char msgbuf[MAXSTR];
+static bool paging_list;
+#else
 static char msgbuf[MAXMSG+1];
+#endif
 static int newpos = 0;
 
 /* VARARGS1 */
@@ -46,6 +51,17 @@ msg(char *fmt, ...)
     va_end(args);
     return endmsg();
 }
+
+#ifdef ROGUE_WIN_SCREEN
+int
+list_msg(char *fmt, char *arg)
+{
+    paging_list = TRUE;
+    int result = msg(fmt, arg);
+    paging_list = FALSE;
+    return result;
+}
+#endif
 
 /*
  * addmsg:
@@ -75,8 +91,13 @@ endmsg()
     if (save_msg)
 	strcpy(huh, msgbuf);
     if (mpos)
-    {
 	look(FALSE);
+    if (mpos
+#ifdef ROGUE_WIN_SCREEN
+	&& (msg_esc || paging_list)
+#endif
+	)
+    {
 	mvaddstr(0, mpos, "--More--");
 	refresh();
 	if (!msg_esc)
@@ -101,10 +122,18 @@ endmsg()
 	msgbuf[0] = (char) toupper((unsigned char)msgbuf[0]);
 #ifdef ROGUE_WIN_SCREEN
     rogue_record_message(msgbuf);
+    if (newpos > MAXMSG)
+    {
+	mvprintw(0, 0, "%.*s...", (int)MAXMSG - 3, msgbuf);
+	mpos = MAXMSG;
+    }
+    else
 #endif
-    mvaddstr(0, 0, msgbuf);
+    {
+	mvaddstr(0, 0, msgbuf);
+	mpos = newpos;
+    }
     clrtoeol();
-    mpos = newpos;
     newpos = 0;
     msgbuf[0] = '\0';
     refresh();
@@ -125,14 +154,19 @@ doadd(char *fmt, va_list args)
     if (length >= (int)sizeof(buf))
         length = sizeof(buf) - 1;
 
-    if (newpos && length + newpos >= MAXMSG)
+    int limit = sizeof(msgbuf) - 1;
+#ifdef ROGUE_WIN_SCREEN
+    if (msg_esc || paging_list)
+	limit = MAXMSG;
+#endif
+    if (newpos && length + newpos >= limit)
         endmsg();
 
     for (int offset = 0; offset < length;)
     {
         int count = length - offset;
-        if (count > MAXMSG - newpos)
-            count = MAXMSG - newpos;
+        if (count > limit - newpos)
+            count = limit - newpos;
         memcpy(msgbuf + newpos, buf + offset, count);
         newpos += count;
         msgbuf[newpos] = '\0';

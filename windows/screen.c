@@ -3,6 +3,10 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../console.h"
+#include "../rogue.h"
+
+_Static_assert(display_pack_capacity >= MAXPACK, "Sidebar must fit every pack slot.");
 
 struct rogue_window {
     int rows, cols, top, left, row, col, stride;
@@ -79,7 +83,7 @@ WINDOW *initscr(void)
         fputs("Could not allocate the Rogue screen.\n", stderr);
         exit(EXIT_FAILURE);
     }
-    display_open(LINES, COLS, curscr->cells);
+    display_open(LINES, COLS, curscr->cells, describe_glyph);
     ended = 0;
     return stdscr;
 }
@@ -115,10 +119,55 @@ int mvwin(WINDOW *win, int y, int x)
     return 0;
 }
 
+static int has_status_line(void)
+{
+    static const char label[] = "Level:";
+    for (size_t col = 0; col < sizeof(label) - 1; ++col)
+        if ((*cell_at(curscr, STATLINE, (int)col) & A_CHARTEXT) != label[col])
+            return 0;
+    return 1;
+}
+
+static enum display_equipment equipment_slot(const THING *item)
+{
+    if (item == cur_weapon)
+        return PACK_WEAPON;
+    if (item == cur_armor)
+        return PACK_ARMOR;
+    if (item == cur_ring[LEFT])
+        return PACK_LEFT_RING;
+    if (item == cur_ring[RIGHT])
+        return PACK_RIGHT_RING;
+    return PACK_ITEM;
+}
+
+static void snapshot_inventory(struct display_status *status)
+{
+    // The shared naming routine uses the game's scratch buffer.
+    char saved_prbuf[2 * MAXSTR];
+    memcpy(saved_prbuf, prbuf, sizeof(saved_prbuf));
+    bool describe = inv_describe;
+    inv_describe = FALSE;
+    for (int equipped = 1; equipped >= 0; --equipped) {
+        for (THING *item = pack; item != NULL && status->item_count < display_pack_capacity;
+             item = next(item)) {
+            enum display_equipment slot = equipment_slot(item);
+            if ((slot != PACK_ITEM) != equipped)
+                continue;
+            struct display_item *row = &status->items[status->item_count++];
+            row->slot = item->o_packch;
+            row->equipped = slot;
+            snprintf(row->name, sizeof(row->name), "%s", inv_name(item, FALSE));
+        }
+    }
+    inv_describe = describe;
+    memcpy(prbuf, saved_prbuf, sizeof(saved_prbuf));
+}
+
 int wrefresh(WINDOW *win)
 {
     if (ended) {
-        display_open(LINES, COLS, curscr->cells);
+        display_open(LINES, COLS, curscr->cells, describe_glyph);
         ended = 0;
     }
     if (win != curscr) {
@@ -129,7 +178,31 @@ int wrefresh(WINDOW *win)
         curscr->col = win->left + win->col;
         curscr->hide_cursor = win->hide_cursor;
     }
-    display_present(curscr->row, curscr->col, !curscr->hide_cursor);
+    int player_visible = win == stdscr || win == curscr;
+    struct display_status status;
+    struct display_status *hud = NULL;
+    if (player_visible && max_hp > 0 && has_status_line()) {
+        int xp_index = experience_level(pstats.s_exp) - 1;
+        status = (struct display_status) {
+            .dungeon_level = level,
+            .gold = purse,
+            .armor = 10 - (cur_armor != NULL ? cur_armor->o_arm : pstats.s_arm),
+            .food = food_left,
+            .hunger = hungry_state,
+            .strength = pstats.s_str,
+            .max_strength = max_stats.s_str,
+            .hp = pstats.s_hpt,
+            .hp_limit = max_hp,
+            .level = pstats.s_lvl,
+            .xp = pstats.s_exp,
+            .xp_floor = xp_index > 0 ? e_levels[xp_index - 1] : 0,
+            .xp_next = e_levels[xp_index]
+        };
+        snapshot_inventory(&status);
+        hud = &status;
+    }
+    display_present(curscr->row, curscr->col, !curscr->hide_cursor,
+                    player_visible ? hero.y : -1, player_visible ? hero.x : -1, hud);
     return 0;
 }
 
@@ -255,6 +328,7 @@ int wgetnstr(WINDOW *win, char *str, int limit)
 {
     int length = 0;
     wrefresh(win);
+    rogue_set_text_input(1);
     for (;;) {
         int key = getch();
         if (key == '\r' || key == '\n')
@@ -264,6 +338,7 @@ int wgetnstr(WINDOW *win, char *str, int limit)
         if (key >= 32 && key <= 126 && length < limit)
             str[length++] = (char)key;
     }
+    rogue_set_text_input(0);
     str[length] = '\0';
     return 0;
 }

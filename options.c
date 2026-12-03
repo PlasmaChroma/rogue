@@ -14,6 +14,7 @@
 
 #include <stdlib.h>
 #include <curses.h>
+#include "console.h"
 #include <ctype.h>
 #include <string.h>
 #include "rogue.h"
@@ -258,6 +259,9 @@ get_str(void *vopt, WINDOW *win)
 
     getyx(win, oy, ox);
     wrefresh(win);
+#ifdef ROGUE_WIN_SCREEN
+    rogue_set_text_input(TRUE);
+#endif
     /*
      * loop reading in the string, and put it in a temporary buffer
      */
@@ -302,6 +306,9 @@ get_str(void *vopt, WINDOW *win)
 	    waddstr(win, unctrl(c));
 	}
     }
+#ifdef ROGUE_WIN_SCREEN
+    rogue_set_text_input(FALSE);
+#endif
     *sp = '\0';
     if (sp > buf)	/* only change option if something has been typed */
 	strucpy(opt, buf, (int) strlen(buf));

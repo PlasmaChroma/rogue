@@ -523,6 +523,7 @@ bool	cansee(int y, int x);
 int	center(char *str);
 void	chg_str(int amt);
 void	check_level();
+int	experience_level(int experience);
 void	conn(int r1, int r2);
 void	command();
 void	create_obj();
@@ -572,13 +573,14 @@ bool	get_dir();
 int	gethand();
 void	give_pack(THING *tp);
 void	help();
-void	hit(char *er, char *ee, bool noend);
+void	hit(char *er, char *ee, bool noend, const coord *target);
 void	horiz(struct room *rp, int starty);
 void	leave_room(coord *cp);
 void	lengthen(void (*func)(), int xtime);
 void	look(bool wakeup);
 int	hit_monster(int y, int x, THING *obj);
 void	identify();
+const char *describe_glyph(int ch);
 void	illcom(int ch);
 void	init_check();
 void	init_colors();
@@ -599,6 +601,9 @@ void	money(int value);
 int	move_monst(THING *tp);
 void	move_msg(THING *obj);
 int	msg(char *fmt, ...);
+#ifdef ROGUE_WIN_SCREEN
+int	list_msg(char *fmt, char *arg);
+#endif
 void	nameit(THING *obj, char *type, char *which, struct obj_info *op, char *(*prfunc)(THING *));
 void	new_level();
 void	new_monster(THING *tp, char type, coord *cp);
@@ -638,6 +643,10 @@ void	runto(coord *runner);
 void	rust_armor(THING *arm);
 int	save(int which);
 void	save_file(FILE *savef);
+#ifdef ROGUE_WIN_SCREEN
+bool	prepare_close_save(void);
+const char *save_on_close(void);
+#endif
 void	save_game();
 int	save_throw(int which, THING *tp);
 void	score(int amount, int flags, char monst);

@@ -8,6 +8,11 @@ int rogue_printf(const char *format, ...);
 int rogue_putchar(int ch);
 int rogue_console_prompt(const char *prompt);
 void rogue_record_message(const char *message);
+void rogue_set_close_handler(const char *(*handler)(void));
+void rogue_set_text_input(int enabled);
+enum combat_feedback { COMBAT_MISS, COMBAT_HIT, COMBAT_EXCELLENT };
+void rogue_show_combat(int row, int col, enum combat_feedback result, int incoming);
+void rogue_clear_combat(void);
 #else
 #define rogue_printf printf
 #define rogue_putchar putchar

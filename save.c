@@ -16,6 +16,10 @@
 #include <errno.h>
 #include <signal.h>
 #include <string.h>
+#ifdef ROGUE_WIN_SCREEN
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <curses.h>
 #include "console.h"
 #include "rogue.h"
@@ -26,6 +30,76 @@ typedef struct stat STAT;
 extern char version[], encstr[];
 
 static STAT sbuf;
+
+static bool
+write_save(FILE *savef)
+{
+    char dimensions[80] = {0};
+    size_t version_size = strlen(version) + 1;
+    snprintf(dimensions, sizeof(dimensions), "%d x %d\n", LINES, COLS);
+
+    return encwrite(version, version_size, savef) == version_size &&
+	   encwrite(dimensions, sizeof(dimensions), savef) == sizeof(dimensions) &&
+	   rs_save_file(savef) == 0;
+}
+
+#ifdef ROGUE_WIN_SCREEN
+static char close_save_path[MAXSTR];
+
+bool
+prepare_close_save(void)
+{
+    struct stat info;
+    strcpy(close_save_path, file_name);
+    return *close_save_path && (stat(close_save_path, &info) == 0 || errno != ENOENT);
+}
+
+const char *
+save_on_close(void)
+{
+    char temporary[MAXSTR];
+
+    if (!*close_save_path)
+	return "No save path is configured. Use S to choose a save file.";
+    int length = snprintf(temporary, sizeof(temporary), "%s.%lu.tmp",
+			  close_save_path, (unsigned long)GetCurrentProcessId());
+    if (length < 0 || (size_t)length >= sizeof(temporary))
+	return "The save path is too long. Use S to choose another save file.";
+
+    FILE *savef = fopen(temporary, "wbx");
+    if (savef == NULL)
+	return "Could not create a temporary save. The game is still open.";
+
+    /* Command-loop input state cannot be resumed at an in-progress prompt. */
+    int repeat_count = count;
+    bool was_running = running;
+    bool was_fighting = to_death;
+    count = 0;
+    running = FALSE;
+    to_death = FALSE;
+    bool written = write_save(savef);
+    count = repeat_count;
+    running = was_running;
+    to_death = was_fighting;
+    if (fclose(savef) != 0)
+	written = FALSE;
+    if (!written)
+    {
+	remove(temporary);
+	return "Could not write the save. The game is still open.";
+    }
+
+    if (!MoveFileExA(temporary, close_save_path, MOVEFILE_WRITE_THROUGH))
+    {
+	DWORD error = GetLastError();
+	remove(temporary);
+	if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)
+	    return "A save already exists. Use S to choose another file or confirm an overwrite.";
+	return "Could not move the save into place. The game is still open.";
+    }
+    return NULL;
+}
+#endif
 
 /*
  * save_game:
@@ -140,16 +214,12 @@ auto_save(int sig)
 void
 save_file(FILE *savef)
 {
-    char buf[80] = {0};
     mvcur(0, COLS - 1, LINES - 1, 0); 
     rogue_putchar('\n');
     endwin();
     resetltchars();
     md_chmod(file_name, 0400);
-    encwrite(version, strlen(version)+1, savef);
-    sprintf(buf,"%d x %d\n", LINES, COLS);
-    encwrite(buf,80,savef);
-    rs_save_file(savef);
+    write_save(savef);
     fflush(savef);
     fclose(savef);
     exit(0);

@@ -14,6 +14,9 @@
 #include <curses.h>
 #include <string.h>
 #include <ctype.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include "rogue.h"
 
 #define	EQSTR(a, b)	(strcmp(a, b) == 0)
@@ -100,15 +103,26 @@ fight(coord *mp, THING *weap, bool thrown)
 	    return FALSE;
     }
     mname = set_mname(tp);
+    const coord *target = NULL;
+#ifdef ROGUE_WIN_SCREEN
+    if (see_monst(tp) || on(player, SEEMONST))
+	target = &tp->t_pos;
+#endif
     did_hit = FALSE;
     has_hit = (terse && !to_death);
     if (roll_em(&player, tp, weap, thrown))
     {
 	did_hit = FALSE;
 	if (thrown)
+	{
 	    thunk(weap, mname, terse);
+#ifdef ROGUE_WIN_SCREEN
+	    if (target)
+		rogue_show_combat(target->y, target->x, COMBAT_HIT, FALSE);
+#endif
+	}
 	else
-	    hit((char *) NULL, mname, terse);
+	    hit((char *) NULL, mname, terse, target);
 	if (on(player, CANHUH))
 	{
 	    did_hit = TRUE;
@@ -125,10 +139,16 @@ fight(coord *mp, THING *weap, bool thrown)
 	did_hit = TRUE;
     }
     else
+    {
+#ifdef ROGUE_WIN_SCREEN
+	if (target)
+	    rogue_show_combat(target->y, target->x, COMBAT_MISS, FALSE);
+#endif
 	if (thrown)
 	    bounce(weap, mname, terse);
 	else
 	    miss((char *) NULL, mname, terse);
+    }
     return did_hit;
 }
 
@@ -168,11 +188,16 @@ attack(THING *mp)
 	{
 	    if (has_hit)
 		addmsg(".  ");
-	    hit(mname, (char *) NULL, FALSE);
+	    hit(mname, (char *) NULL, FALSE, &hero);
 	}
 	else
+	{
+#ifdef ROGUE_WIN_SCREEN
+	    rogue_show_combat(hero.y, hero.x, COMBAT_HIT, TRUE);
+#endif
 	    if (has_hit)
 		endmsg();
+	}
 	has_hit = FALSE;
 	if (pstats.s_hpt <= 0)
 	    death(mp->t_type);	/* Bye bye life ... */
@@ -329,6 +354,9 @@ attack(THING *mp)
 	    if (pstats.s_hpt <= 0)
 		death(mp->t_type);	/* Bye bye life ... */
 	}
+#ifdef ROGUE_WIN_SCREEN
+	rogue_show_combat(hero.y, hero.x, COMBAT_MISS, TRUE);
+#endif
 	miss(mname, (char *) NULL, FALSE);
     }
     if (fight_flush && !to_death)
@@ -520,14 +548,20 @@ thunk(THING *weap, char *mname, bool noend)
  */
 
 void
-hit(char *er, char *ee, bool noend)
+hit(char *er, char *ee, bool noend, const coord *target)
 {
-    int i;
+    int i = 1;
     char *s;
     extern char *h_names[];
 
     if (to_death)
+    {
+#ifdef ROGUE_WIN_SCREEN
+	if (target)
+	    rogue_show_combat(target->y, target->x, COMBAT_HIT, er != NULL);
+#endif
 	return;
+    }
     addmsg(prname(er, TRUE));
     if (terse)
 	s = " hit";
@@ -538,6 +572,13 @@ hit(char *er, char *ee, bool noend)
 	    i += 4;
 	s = h_names[i];
     }
+#ifdef ROGUE_WIN_SCREEN
+    if (target)
+	rogue_show_combat(target->y, target->x,
+	                  i % 4 == 0 ? COMBAT_EXCELLENT : COMBAT_HIT, er != NULL);
+#else
+    (void)target;
+#endif
     addmsg(s);
     if (!terse)
 	addmsg(prname(ee, FALSE));

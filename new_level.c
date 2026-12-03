@@ -13,6 +13,9 @@
 
 #include <curses.h>
 #include <string.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include "rogue.h"
 
 #define TREAS_ROOM 20	/* one chance in TREAS_ROOM for a treasure room */
@@ -27,6 +30,9 @@ new_level()
     char *sp;
     int i;
 
+#ifdef ROGUE_WIN_SCREEN
+    rogue_clear_combat();
+#endif
     player.t_flags &= ~ISHELD;	/* unhold when you go down just in case */
     if (level > max_level)
 	max_level = level;

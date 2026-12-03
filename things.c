@@ -486,7 +486,11 @@ add_line(char *fmt, char *arg)
     if (inv_type == INV_SLOW)
     {
 	if (*fmt != '\0')
+#ifdef ROGUE_WIN_SCREEN
+	    if (list_msg(fmt, arg) == ESCAPE)
+#else
 	    if (msg(fmt, arg) == ESCAPE)
+#endif
 		return ESCAPE;
 	line_cnt++;
     }

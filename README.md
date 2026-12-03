@@ -201,14 +201,32 @@ Use `-Run` to launch the game after a successful build, or
 `-Configuration Debug` to build with debug symbols. The executable is
 written to `build\Release\rogue.exe` by default.
 
-The game opens a single resizable window with an 80×24 grid. Use the arrow
-keys or Rogue's letter commands to move and press `?` for help. Press the
+The game opens a single resizable window with an 80×24 grid. Move with the
+arrow keys, numpad, or Rogue's letter commands. The numpad supports
+diagonals and uses `5` to wait. Hold Shift with a direction to run.
+Press `?` for help. Press the
 backtick key to open the current session's message history. System messages
 are marked `[SYSTEM]`. Use Up/Down or
 Page Up/Page Down to scroll, Home/End to jump, and backtick or Esc to return
 to the dungeon. The `-s` option displays high scores in the game window.
 The in-game `!` command still opens a separate command shell on demand.
 Run from a writable directory for the local scoreboard (`rogue.scr`).
+
+The left sidebar shows your character stats and inventory, including the
+raw food counter and current hunger state. HP and XP keep their bars, and
+the XP bar starts a new interval when you level up. Equipped
+items appear first and are labeled by slot. Scroll over the sidebar to see
+the rest of a long inventory, or press `i` for Rogue's full inventory view.
+Hover over a dungeon tile to see its description below the map.
+Combat shows floating Hit and Miss labels, with yellow for an excellent
+hit. Routine messages appear without a pause and stay available in history.
+
+Closing the game window saves the run. Launch Rogue again with no arguments
+to resume from the default save (`rogue.save` in your Documents folder, or
+the path set by `ROGUEOPTS=file=...`). A successful resume consumes the save,
+just like a manual restore. To start fresh, run `rogue.exe -n`. An existing
+save stays in place, so use `S` to choose another file for that new run.
+If Rogue is already running, launching it again brings the existing window forward.
 
 The Windows build uses the Windows SDK and needs no third-party rendering
 library. [screen.c](windows/screen.c) implements the subset of curses used by

@@ -1900,8 +1900,7 @@ rs_read_places(FILE *inf, PLACE *places, int count)
 int
 rs_save_file(FILE *savef)
 {
-    if (write_error)
-        return(WRITESTAT);
+    write_error = FALSE;
 
     rs_write_boolean(savef, after);                 /* 1  */    /* extern.c */
     rs_write_boolean(savef, again);                 /* 2  */

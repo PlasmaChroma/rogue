@@ -605,17 +605,10 @@ help()
     wrefresh(stdscr);
 }
 
-/*
- * identify:
- *	Tell the player what a certain thing is.
- */
-void
-identify()
+const char *
+describe_glyph(int ch)
 {
-    register int ch;
-    register struct h_list *hp;
-    register char *str;
-    static struct h_list ident_list[] = {
+    static const struct h_list ident_list[] = {
 	{'|',		"wall of a room",		FALSE},
 	{'-',		"wall of a room",		FALSE},
 	{GOLD,		"gold",				FALSE},
@@ -637,6 +630,22 @@ identify()
 	{'\0'}
     };
 
+    if (ch >= 'A' && ch <= 'Z')
+	return monsters[ch - 'A'].m_name;
+    for (const struct h_list *entry = ident_list; entry->h_ch != '\0'; ++entry)
+	if (entry->h_ch == ch)
+	    return entry->h_desc;
+    return NULL;
+}
+
+/*
+ * identify:
+ *	Tell the player what a certain thing is.
+ */
+void
+identify()
+{
+    int ch;
     msg("what do you want identified? ");
     ch = readchar();
     mpos = 0;
@@ -645,19 +654,8 @@ identify()
 	msg("");
 	return;
     }
-    if (isupper(ch))
-	str = monsters[ch-'A'].m_name;
-    else
-    {
-	str = "unknown character";
-	for (hp = ident_list; hp->h_ch != '\0'; hp++)
-	    if (hp->h_ch == ch)
-	    {
-		str = hp->h_desc;
-		break;
-	    }
-    }
-    msg("'%s': %s", unctrl(ch), str);
+    const char *description = describe_glyph(ch);
+    msg("'%s': %s", unctrl(ch), description ? description : "unknown character");
 }
 
 /*

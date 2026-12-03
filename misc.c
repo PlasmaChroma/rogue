@@ -314,6 +314,16 @@ eat()
     leave_pack(obj, FALSE, FALSE);
 }
 
+int
+experience_level(int experience)
+{
+    int i;
+
+    for (i = 0; e_levels[i] != 0 && e_levels[i] <= experience; i++)
+	continue;
+    return i + 1;
+}
+
 /*
  * check_level:
  *	Check to see if the guy has gone up a level.
@@ -324,10 +334,7 @@ check_level()
 {
     int i, add, olevel;
 
-    for (i = 0; e_levels[i] != 0; i++)
-	if (e_levels[i] > pstats.s_exp)
-	    break;
-    i++;
+    i = experience_level(pstats.s_exp);
     olevel = pstats.s_lvl;
     pstats.s_lvl = i;
     if (i > olevel)

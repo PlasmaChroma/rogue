@@ -49,6 +49,9 @@ static char *rip[] = {
 void
 score(int amount, int flags, char monst)
 {
+#ifdef ROGUE_WIN_SCREEN
+    rogue_set_close_handler(NULL);
+#endif
     SCORE *scp;
     int i;
     SCORE *sc2;
@@ -231,6 +234,9 @@ score(int amount, int flags, char monst)
 void
 death(char monst)
 {
+#ifdef ROGUE_WIN_SCREEN
+    rogue_set_close_handler(NULL);
+#endif
     char **dp, *killer;
     struct tm *lt;
     static time_t date;
@@ -298,6 +304,9 @@ center(char *str)
 void
 total_winner()
 {
+#ifdef ROGUE_WIN_SCREEN
+    rogue_set_close_handler(NULL);
+#endif
     THING *obj;
     struct obj_info *op;
     int worth = 0;

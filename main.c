@@ -102,14 +102,21 @@ main(int argc, char **argv, char **envp)
     }
 
     init_check();			/* check for legal startup */
-    if (argc == 2)
-	if (!restore(argv[1], envp))	/* Note: restore will never return */
-	{
 #ifdef ROGUE_WIN_SCREEN
+    bool resume = prepare_close_save();
+    char *restore_path = argc == 2 && strcmp(argv[1], "-n") != 0 ? argv[1] :
+                         argc == 1 && resume ? "-r" : NULL;
+    if (restore_path != NULL)
+	if (!restore(restore_path, envp))
+	{
 	    rogue_console_prompt(" Restore failed   |   Press any key to close");
-#endif
 	    my_exit(1);
 	}
+#else
+    if (argc == 2)
+	if (!restore(argv[1], envp))	/* Note: restore will never return */
+	    my_exit(1);
+#endif
 #ifdef MASTER
     if (wizard)
 	rogue_printf("Hello %s, welcome to dungeon #%d", whoami, dnum);
@@ -281,6 +288,9 @@ playit()
 
     oldpos = hero;
     oldrp = roomin(&hero);
+#ifdef ROGUE_WIN_SCREEN
+    rogue_set_close_handler(save_on_close);
+#endif
     while (playing)
 	command();			/* Command execution */
     endit(0);
