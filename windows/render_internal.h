@@ -29,7 +29,7 @@ extern const COLORREF background;
 extern const COLORREF foreground;
 extern const COLORREF highlight;
 extern const COLORREF enemy_color;
-enum { sidebar_columns = 30, inventory_start_row = 10 };
+enum { sidebar_columns = 30, inventory_start_row = 6 };
 
 int player_cell_visible(void);
 int is_map_visible(void);
@@ -45,8 +45,7 @@ enum { item_icon_pixels = 32 };
 void draw_item_sprite(HDC dc, int left, int top, int size, int icon, COLORREF color);
 void sidebar_reset(void);
 RECT sidebar_bounds(struct grid_layout grid);
-int sidebar_visible_rows(int cell_height);
-void scroll_sidebar(int amount, int visible_rows);
+void scroll_sidebar(struct grid_layout grid, POINT point, int amount);
 int inventory_at(struct grid_layout grid, POINT point);
 RECT action_footer(struct grid_layout grid);
 void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font);

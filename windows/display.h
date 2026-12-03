@@ -24,10 +24,8 @@ struct display_item {
     char name[64];
 };
 
-struct display_sightings {
-    unsigned short glyphs[128];
-    const char *descriptions[128];
-    int kinds;
+struct display_sighting {
+    unsigned char glyph, enemy, distance;
 };
 
 struct display_status {
@@ -44,7 +42,8 @@ struct display_status {
     char swap_weapon;
     int item_count;
     struct display_item items[display_pack_capacity];
-    struct display_sightings enemies, floor_items;
+    int sighting_count;
+    struct display_sighting sightings[24 * 80]; /* At most one per dungeon cell. */
 };
 
 struct display_map_action {
@@ -59,6 +58,8 @@ void display_open(int rows, int cols, const chtype *cells,
                   const char *(*describe)(int ch));
 void display_present(int row, int col, int show_cursor, int hero_row, int hero_col,
                      const struct display_status *status);
+int display_capture_frame(unsigned char *pixels, const chtype *cells, int hero_row, int hero_col,
+                          const struct display_status *status);
 void display_close(void);
 void display_swing(int dr, int dc, int icon, int glyph);
 int display_key(int timeout_ms);

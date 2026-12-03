@@ -1,11 +1,13 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windowsx.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include "checkpoint.h"
 #include "mode_picker.h"
 #include "render_internal.h"
 
 enum { rows = 24, cols = 80 };
-struct slot_preview { int occupied, readable; unsigned char cells[rows * cols]; };
+struct slot_preview { int occupied, readable; unsigned char *frame; unsigned char cells[rows * cols]; };
 static struct slot_preview slots[2];
 static int active, shopping, balance, profile_ok, hp_rank, food_rank, focus, result;
 static RECT buttons[PICK_BACK + 1];
@@ -33,20 +35,31 @@ static void outline(HDC dc, RECT r, COLORREF color)
 
 static void thumbnail(HDC dc, RECT box, const struct slot_preview *slot)
 {
+    if (slot->frame) {
+        int w = min(box.right - box.left - 8, (box.bottom - box.top - 8) * frame_width / frame_height);
+        int h = w * frame_height / frame_width;
+        BITMAPINFO info = {0};
+        info.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), frame_width, -frame_height, 1, 24};
+        SetStretchBltMode(dc, HALFTONE);
+        SetBrushOrgEx(dc, 0, 0, NULL);
+        StretchDIBits(dc, (box.left + box.right - w)/2, (box.top + box.bottom - h)/2,
+                      w, h, 0, 0, frame_width, frame_height, slot->frame, &info, DIB_RGB_COLORS, SRCCOPY);
+        return;
+    }
     int cw = max(1, (box.right - box.left - 12) / cols);
-    int ch = min(2 * cw + 1, (box.bottom - box.top - 12) / (rows - 2));
+    int ch = min(2 * cw + 1, (box.bottom - box.top - 12) / rows);
     int left = (box.left + box.right - cw * cols) / 2;
-    int top = (box.top + box.bottom - ch * (rows - 2)) / 2;
+    int top = (box.top + box.bottom - ch * rows) / 2;
     HFONT font = CreateFontA(ch,cw,0,0,FW_NORMAL,0,0,0,ANSI_CHARSET,OUT_DEFAULT_PRECIS,
         CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,FIXED_PITCH,"Consolas");
     HGDIOBJ old = SelectObject(dc, font);
-    for (int row = 1; row < rows - 1; ++row)
+    for (int row = 0; row < rows; ++row)
         for (int col = 0; col < cols; ++col) {
             char c = (char)slot->cells[row * cols + col];
             if (c <= ' ') continue;
             SetTextColor(dc, c == '@' ? RGB(255,211,82) :
                 (c >= 'A' && c <= 'Z' ? enemy_color : item_color(c, foreground)));
-            TextOutA(dc, left + col*cw, top + (row-1)*ch, &c, 1);
+            TextOutA(dc, left + col*cw, top + row*ch, &c, 1);
         }
     SelectObject(dc, old);
     DeleteObject(font);
@@ -146,7 +159,17 @@ int run_mode_picker(const char *classic, const char *campaign, int available, in
     for (int i = 0; i < 2; ++i) {
         const char *path = i ? campaign : classic;
         slots[i].occupied = (!i || live) && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-        slots[i].readable = slots[i].occupied && read_mode_preview(path, slots[i].cells, rows, cols);
+        FILE *fp = slots[i].occupied ? fopen(path, "rb") : NULL;
+        struct checkpoint cp;
+        if (fp && checkpoint_open(fp, &cp) && cp.frame && !fseek(fp, cp.frame, SEEK_SET)) {
+            slots[i].frame = malloc(frame_bytes);
+            if (slots[i].frame && fread(slots[i].frame, 1, frame_bytes, fp) != frame_bytes) {
+                free(slots[i].frame);
+                slots[i].frame = NULL;
+            }
+        }
+        if (fp) fclose(fp);
+        slots[i].readable = slots[i].frame || (slots[i].occupied && read_mode_preview(path, slots[i].cells, rows, cols));
     }
     ZeroMemory(buttons, sizeof buttons);
     enabled[PICK_CLASSIC] = !shop;
@@ -165,6 +188,10 @@ int run_mode_picker(const char *classic, const char *campaign, int available, in
     while (result < 0 && GetMessageW(&msg, NULL, 0, 0) > 0) {
         if (msg.message != WM_KEYDOWN) TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+    for (int i = 0; i < 2; ++i) {
+        free(slots[i].frame);
+        slots[i].frame = NULL;
     }
     active = 0;
     InvalidateRect(hwnd, NULL, FALSE);

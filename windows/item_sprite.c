@@ -12,6 +12,11 @@ void draw_item_sprite(HDC dc, int left, int top, int size, int icon, COLORREF co
         RGB((3 * r + 255) / 4, (3 * g + 255) / 4, (3 * b + 255) / 4),
         RGB((r + 510) / 3, (g + 510) / 3, (b + 510) / 3)
     };
+    static const COLORREF mace_shades[] = {
+        RGB(35, 40, 48), RGB(62, 77, 92), RGB(106, 129, 147),
+        RGB(167, 194, 209), RGB(238, 249, 252), RGB(99, 60, 43), RGB(174, 119, 78)
+    };
+    const COLORREF *palette = icon == display_mace_icon ? mace_shades : shades;
     // Sample each output pixel at its center to keep the indexed colors sharp.
     int source[item_icon_pixels];
     for (int i = 0; i < size; ++i)
@@ -31,7 +36,7 @@ void draw_item_sprite(HDC dc, int left, int top, int size, int icon, COLORREF co
                     ++end;
                 if (pixel != '.') {
                     RECT run = {left + x, top + y, left + end, top + y + 1};
-                    SetDCBrushColor(dc, shades[pixel - '1']);
+                    SetDCBrushColor(dc, palette[pixel - '1']);
                     FillRect(dc, &run, brush);
                 }
                 x = end;

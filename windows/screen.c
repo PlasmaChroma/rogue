@@ -308,6 +308,15 @@ void rogue_show_swing(int dr, int dc, int type, int subtype)
     display_swing(dr, dc, equipment_icon(type, subtype), type);
 }
 
+enum inventory_group { WIELDED, TAB_TARGET, OTHER_EQUIPPED, PACK_CONTENTS };
+
+static enum inventory_group inventory_group_for(THING *item, enum display_equipment slot, char swap)
+{
+    if (slot == PACK_WEAPON) return WIELDED;
+    if (swap && item->o_packch == swap) return TAB_TARGET;
+    return slot == PACK_ITEM ? PACK_CONTENTS : OTHER_EQUIPPED;
+}
+
 static void snapshot_inventory(struct display_status *status)
 {
     int current_armor_class = cur_armor != NULL ? cur_armor->o_arm : pstats.s_arm;
@@ -316,11 +325,11 @@ static void snapshot_inventory(struct display_status *status)
     memcpy(saved_prbuf, prbuf, sizeof(saved_prbuf));
     bool describe = inv_describe;
     inv_describe = FALSE;
-    for (int equipped = 1; equipped >= 0; --equipped) {
+    for (int group_index = WIELDED; group_index <= PACK_CONTENTS; ++group_index) {
         for (THING *item = pack; item != NULL && status->item_count < display_pack_capacity;
              item = next(item)) {
             enum display_equipment slot = equipment_slot(item);
-            if ((slot != PACK_ITEM) != equipped)
+            if (inventory_group_for(item, slot, status->swap_weapon) != group_index)
                 continue;
             struct display_item *row = &status->items[status->item_count++];
             row->slot = item->o_packch;
@@ -353,12 +362,12 @@ static int item_glyph(int glyph)
     }
 }
 
-static void record_sighting(struct display_sightings *sightings, int glyph)
+static int sighting_order(const void *left, const void *right)
 {
-    if (sightings->glyphs[glyph]++ == 0) {
-        ++sightings->kinds;
-        sightings->descriptions[glyph] = describe_glyph(glyph);
-    }
+    const struct display_sighting *a = left, *b = right;
+    if (a->enemy != b->enemy) return b->enemy - a->enemy;
+    if (a->distance != b->distance) return a->distance - b->distance;
+    return a->glyph - b->glyph;
 }
 
 static void snapshot_sightings(struct display_status *status)
@@ -368,19 +377,57 @@ static void snapshot_sightings(struct display_status *status)
             int glyph = map_glyph(row, col);
             THING *monster = moat(row, col);
             int visible_monster = monster != NULL && (see_monst(monster) || on(player, SEEMONST));
-            if (monster_glyph(glyph) && visible_monster) {
-                record_sighting(&status->enemies, glyph);
+            int enemy = monster_glyph(glyph) && visible_monster;
+            if (enemy) {
                 if (status->actor_count < sizeof(status->actors) / sizeof(status->actors[0]))
                     status->actors[status->actor_count++] = (struct display_actor){
                         (uintptr_t)monster, row, col, monster->t_oldch
                     };
             }
             // Include anything presented as an item, including a disguised mimic.
-            else if (item_glyph(glyph) && cansee(row, col) &&
-                     (visible_monster || find_obj(row, col) != NULL))
-                record_sighting(&status->floor_items, glyph);
+            else if (!item_glyph(glyph) || !cansee(row, col) ||
+                     (!visible_monster && find_obj(row, col) == NULL))
+                continue;
+            _Static_assert(NUMLINES * NUMCOLS <= sizeof status->sightings / sizeof status->sightings[0],
+                           "Sightings must fit a full map.");
+            int dy = abs(row - hero.y), dx = abs(col - hero.x);
+            status->sightings[status->sighting_count++] = (struct display_sighting){
+                (unsigned char)glyph, (unsigned char)enemy, (unsigned char)(dy > dx ? dy : dx)
+            };
         }
     }
+    qsort(status->sightings, status->sighting_count, sizeof status->sightings[0], sighting_order);
+}
+
+static void snapshot_status(struct display_status *status)
+{
+    int xp_index = experience_level(pstats.s_exp) - 1;
+    *status = (struct display_status) {
+        .dungeon_level = level,
+        .gold = purse,
+        .armor = 10 - (cur_armor != NULL ? cur_armor->o_arm : pstats.s_arm),
+        .food = food_left,
+        .hunger = hungry_state,
+        .strength = pstats.s_str,
+        .max_strength = max_stats.s_str,
+        .hp = pstats.s_hpt,
+        .hp_limit = max_hp,
+        .level = pstats.s_lvl,
+        .xp = pstats.s_exp,
+        .xp_floor = xp_index > 0 ? e_levels[xp_index - 1] : 0,
+        .xp_next = e_levels[xp_index],
+        .swap_weapon = weapon_swap_slot()
+    };
+    snapshot_inventory(status);
+    snapshot_sightings(status);
+}
+
+int screen_capture_frame(unsigned char *pixels)
+{
+    if (!stdscr || !curscr || max_hp <= 0) return 0;
+    struct display_status status;
+    snapshot_status(&status);
+    return display_capture_frame(pixels, stdscr->cells, hero.y, hero.x, &status);
 }
 
 int wrefresh(WINDOW *win)
@@ -401,25 +448,7 @@ int wrefresh(WINDOW *win)
     struct display_status status;
     struct display_status *hud = NULL;
     if (player_visible && max_hp > 0 && has_status_line()) {
-        int xp_index = experience_level(pstats.s_exp) - 1;
-        status = (struct display_status) {
-            .dungeon_level = level,
-            .gold = purse,
-            .armor = 10 - (cur_armor != NULL ? cur_armor->o_arm : pstats.s_arm),
-            .food = food_left,
-            .hunger = hungry_state,
-            .strength = pstats.s_str,
-            .max_strength = max_stats.s_str,
-            .hp = pstats.s_hpt,
-            .hp_limit = max_hp,
-            .level = pstats.s_lvl,
-            .xp = pstats.s_exp,
-            .xp_floor = xp_index > 0 ? e_levels[xp_index - 1] : 0,
-            .xp_next = e_levels[xp_index],
-            .swap_weapon = weapon_swap_slot()
-        };
-        snapshot_inventory(&status);
-        snapshot_sightings(&status);
+        snapshot_status(&status);
         hud = &status;
     }
     display_present(curscr->row, curscr->col, !curscr->hide_cursor,

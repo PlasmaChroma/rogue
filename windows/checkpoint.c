@@ -1,6 +1,7 @@
 #include "checkpoint.h"
 #include "curses.h"
 #include <string.h>
+#include <stdlib.h>
 
 /* On Windows uint32_t is little endian. Each section is a four-byte name,
  * a uint32_t payload length, and that many bytes. Unknown sections are skipped. */
@@ -26,6 +27,10 @@ long checkpoint_begin(FILE *fp, char swap)
                 break;
             }
     wmove(stdscr, y, x);
+    unsigned char *pixels = malloc(frame_bytes);
+    if (pixels && screen_capture_frame(pixels))
+        ok = ok && section(fp, "FRM1", frame_bytes) && fwrite(pixels, 1, frame_bytes, fp) == frame_bytes;
+    free(pixels);
     if (!ok || (swap && (!section(fp, "SWAP", 1) || fputc(swap, fp) == EOF)) ||
         !section(fp, "GAME", 0))
         return -1;
@@ -62,6 +67,8 @@ int checkpoint_open(FILE *fp, struct checkpoint *out)
             if (out->preview || size < 8) return 0;
             out->preview = pos;
             out->preview_size = size;
+        } else if (!memcmp(tag, "FRM1", 4) && size == frame_bytes) {
+            out->frame = pos;
         } else if (!memcmp(tag, "SWAP", 4)) {
             int slot = fgetc(fp);
             if (out->swap || size != 1 || slot < 'a' || slot > 'z') return 0;

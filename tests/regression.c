@@ -121,6 +121,25 @@ static int picker_check(void)
     FILE *fp = fopen("campaign-bank.ini", "w");
     CHECK(fp && fputs("Campaign1 150 0 0 0", fp) >= 0 && fclose(fp) == 0);
     initscr();
+    /* A change to HP must change the saved sidebar pixels. */
+    max_hp = pstats.s_hpt = 12;
+    unsigned char *full = malloc(frame_bytes), *hurt = malloc(frame_bytes);
+    CHECK(full && hurt && screen_capture_frame(full));
+    pstats.s_hpt = 3;
+    CHECK(screen_capture_frame(hurt));
+    int changed = 0;
+    for (int y = 0; y < frame_height; ++y)
+        changed |= memcmp(full + y * frame_width * 3, hurt + y * frame_width * 3, 200 * 3) != 0;
+    CHECK(changed);
+    free(full);
+    free(hurt);
+    init_materials();
+    strcpy(file_name, "rogue.save");
+    CHECK(save_on_close() == NULL);
+    fp = fopen(file_name, "rb");
+    struct checkpoint cp;
+    CHECK(fp && checkpoint_open(fp, &cp) && cp.frame);
+    fclose(fp);
     HWND hwnd = mode_picker_window();
     /* Choose Purchase Perks, buy HP, go back, then start Campaign. */
     int keys[] = {VK_RIGHT, VK_DOWN, VK_RETURN, VK_RETURN, VK_ESCAPE, VK_RIGHT, VK_RETURN};
@@ -133,8 +152,76 @@ static int picker_check(void)
     CHECK(fp && fscanf(fp, "Campaign1 %d %d %d %d", &gold, &hp, &food, &live) == 4);
     CHECK(gold == 50 && hp == 1 && food == 0 && live == 1);
     fclose(fp);
+    CHECK(remove("rogue.save") == 0);
     endwin();
     CHECK(remove("campaign-bank.ini") == 0 && _chdir("..") == 0 && _rmdir(dir) == 0);
+    return 0;
+}
+
+static int direction_arrow_check(void)
+{
+    initscr();
+    hero.y = 10;
+    hero.x = 30;
+    struct display_status hud = {.hp = 12, .hp_limit = 12, .level = 1};
+    display_present(0, 0, 0, hero.y, hero.x, &hud);
+    HWND hwnd = mode_picker_window();
+    RECT client;
+    GetClientRect(hwnd, &client);
+    int w = client.right / (COLS + sidebar_columns), h = client.bottom / (LINES + 1);
+    int left = (client.right - COLS*w + sidebar_columns*w) / 2;
+    int top = (client.bottom - (LINES+1)*h) / 2;
+    rogue_set_direction_input(1);
+    UpdateWindow(hwnd);
+    const char keys[] = "ykuh.lbjn";
+    for (int i = 0; i < 9; ++i) {
+        if (i == 4) continue;
+        for (int distance = 1; distance <= 2; ++distance) {
+            int x = left + (hero.x + distance * (i%3 - 1))*w + w/2;
+            int y = top + (hero.y + distance * (i/3 - 1))*h + h/2;
+            SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x,y));
+            CHECK(display_key(100) == keys[i]);
+        }
+    }
+    rogue_set_direction_input(0);
+    endwin();
+    return 0;
+}
+
+static int sidebar_scroll_check(void)
+{
+    initscr();
+    struct display_status hud = {.hp = 12, .hp_limit = 12, .level = 1,
+                                 .item_count = display_pack_capacity, .sighting_count = 12};
+    for (int i = 0; i < hud.sighting_count; ++i) hud.sightings[i].glyph = 'B';
+    display_present(0, 0, 0, 10, 30, &hud);
+    rogue_set_command_input(1);
+    display_key(1);
+    struct grid_layout grid = {300, 0, 10, 24};
+    POINT first = {10, inventory_start_row * 20 + 1};
+    POINT last = first;
+    while (inventory_at(grid, last) >= 0) last.y += 20;
+    int slots = (last.y - first.y) / 20;
+    CHECK(slots > 0 && slots < hud.item_count);
+    POINT seen = {10, last.y + 40};
+    CHECK(seen.y + 7 * 20 - 1 <= action_footer(grid).top);
+    scroll_sidebar(grid, first, 100);
+    CHECK(inventory_at(grid, first) == hud.item_count - slots);
+    scroll_sidebar(grid, seen, -3);
+    CHECK(inventory_at(grid, first) == hud.item_count - slots && inventory_at(grid, seen) == -1);
+    const int counts[] = {2, 0, 12};
+    const int extra[] = {5, 9, 0};
+    for (int i = 0; i < 3; ++i) {
+        hud.sighting_count = counts[i];
+        display_present(0, 0, 0, 10, 30, &hud);
+        int expected = min(hud.item_count, slots + extra[i]);
+        scroll_sidebar(grid, first, -100);
+        POINT bottom = {first.x, first.y + (expected - 1) * 20};
+        CHECK(inventory_at(grid, bottom) == expected - 1);
+        bottom.y += 20;
+        CHECK(inventory_at(grid, bottom) == -1);
+    }
+    endwin();
     return 0;
 }
 
@@ -156,6 +243,8 @@ static int autosearch_check(void)
 int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
+    if (!strcmp(argv[1], "sidebar-scroll")) return sidebar_scroll_check();
+    if (!strcmp(argv[1], "direction-arrows")) return direction_arrow_check();
     if (!strcmp(argv[1], "picker")) return picker_check();
     if (!strcmp(argv[1], "autosearch")) return autosearch_check();
     if (!strcmp(argv[1], "motion")) return motion_check();

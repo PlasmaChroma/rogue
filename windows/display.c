@@ -3,7 +3,11 @@
 #include <windowsx.h>
 
 #include "display.h"
+#ifdef ROGUE_SOUND
+#include "sound.h"
+#endif
 #include "mode_picker.h"
+#include "checkpoint.h"
 #include "render_internal.h"
 
 #include <limits.h>
@@ -453,6 +457,26 @@ static void refresh_hover(HWND hwnd)
 
 static void draw_mouse_look(HDC dc, struct grid_layout grid, int baseline)
 {
+    int top = grid.top + view.rows * grid.height;
+    RECT bounds = {grid.left, top, grid.left + view.cols * grid.width, top + grid.height};
+    char depth[96];
+    const char *zone = NULL;
+#ifdef ROGUE_SOUND
+    zone = snd_zone_name(view.status.dungeon_level);
+#endif
+    if (zone)
+        snprintf(depth, sizeof depth, "Dungeon level %d (%s)", view.status.dungeon_level, zone);
+    else
+        snprintf(depth, sizeof depth, "Dungeon level %d", view.status.dungeon_level);
+    int length = (int)strlen(depth);
+    SIZE extent = {0};
+    GetTextExtentPoint32A(dc, depth, length, &extent);
+    int label_left = bounds.right - extent.cx;
+    SetTextColor(dc, foreground);
+    SetBkColor(dc, background);
+    ExtTextOutA(dc, label_left, top + baseline, ETO_CLIPPED, &bounds, depth, length, NULL);
+    bounds.right = max(bounds.left, label_left - grid.width);
+
     int index = hover_index;
     if (index < 0)
         return;
@@ -463,15 +487,58 @@ static void draw_mouse_look(HDC dc, struct grid_layout grid, int baseline)
     SetDCBrushColor(dc, RGB(107, 129, 116));
     FrameRect(dc, &tile, (HBRUSH)GetStockObject(DC_BRUSH));
 
-    int top = grid.top + view.rows * grid.height;
-    RECT bounds = {grid.left, top, grid.left + view.cols * grid.width, top + grid.height};
     SetTextColor(dc, glyph >= 'A' && glyph <= 'Z' ? enemy_color : item_color(glyph, foreground));
     SetBkColor(dc, background);
     ExtTextOutA(dc, grid.left, top + baseline, ETO_OPAQUE | ETO_CLIPPED,
                 &bounds, hover_label, (UINT)strlen(hover_label), NULL);
 }
 
-static void paint_game(HDC dc, RECT client)
+/* Extend the shaft to the adjacent cell and keep the head on the map. */
+static void draw_direction_arrows(HDC dc, struct grid_layout grid)
+{
+    if (!is_map_visible() || view.player_row < 0 || view.player_col < 0) return;
+    int hover = view.tracking_mouse ? mouse_tile(grid, view.mouse) : -1;
+    HGDIOBJ old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+    HGDIOBJ old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            int row = view.player_row + dy, col = view.player_col + dx;
+            if ((!dx && !dy) || row < 1 || row >= view.rows - 1 || col < 0 || col >= view.cols)
+                continue;
+            int x = grid.left + col * grid.width + grid.width / 2;
+            int y = grid.top + row * grid.height + grid.height / 2;
+            int near_x = x, near_y = y;
+            int end_row = row + dy, end_col = col + dx;
+            int end_index = row * view.cols + col;
+            if (end_row >= 1 && end_row < view.rows - 1 && end_col >= 0 && end_col < view.cols) {
+                x += dx * grid.width;
+                y += dy * grid.height;
+                end_index = end_row * view.cols + end_col;
+            }
+            int radius = max(2, (min(grid.width, grid.height) - 2) / 2);
+            int wing = max(2, radius * 2 / 3);
+            int stem = max(1, radius / 4);
+            /* Keep diagonal arrows inside the cell at small window sizes. */
+            int tail = dx && dy ? radius - stem : radius;
+            POINT arrow[] = {
+                {x + dx*radius, y + dy*radius},
+                {x - dy*wing, y + dx*wing},
+                {x - dy*stem, y + dx*stem},
+                {near_x - dx*tail - dy*stem, near_y - dy*tail + dx*stem},
+                {near_x - dx*tail + dy*stem, near_y - dy*tail - dx*stem},
+                {x + dy*stem, y - dx*stem},
+                {x + dy*wing, y - dx*wing}
+            };
+            SetDCPenColor(dc, RGB(26, 72, 98));
+            SetDCBrushColor(dc, (hover == row * view.cols + col || hover == end_index) ? RGB(220, 249, 255) : RGB(137, 218, 255));
+            Polygon(dc, arrow, sizeof arrow / sizeof *arrow);
+        }
+    }
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+}
+
+static void paint_game(HDC dc, RECT client, int aiming)
 {
     struct grid_layout grid = grid_layout(client);
     int width = grid.width, height = grid.height;
@@ -559,11 +626,49 @@ static void paint_game(HDC dc, RECT client)
         if (compact)
             DeleteObject(compact);
     }
+    if (aiming) draw_direction_arrows(dc, grid);
     SetTextAlign(dc, old_alignment);
     if (old_font)
         SelectObject(dc, old_font);
     if (font)
         DeleteObject(font);
+}
+
+int display_capture_frame(unsigned char *pixels, const chtype *cells, int row, int col,
+                          const struct display_status *status)
+{
+    if (!window) return 0;
+    RECT bounds = {0, 0, frame_width, frame_height};
+    BITMAPINFO info = {0};
+    info.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), frame_width, -frame_height, 1, 24};
+    void *bits = NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bitmap = dc ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+    if (!bitmap) { if (dc) DeleteDC(dc); return 0; }
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    struct render_view saved = view;
+    int overlay = console_visible, cursor = cursor_visible, mouse = text_mouse;
+    console_visible = cursor_visible = text_mouse = 0;
+    view.frame = cells;
+    view.player_row = row;
+    view.player_col = col;
+    view.status = *status;
+    view.status_visible = 1;
+    view.tracking_mouse = 0;
+    view.confirm_item = -1;
+    SetDCBrushColor(dc, background);
+    FillRect(dc, &bounds, (HBRUSH)GetStockObject(DC_BRUSH));
+    paint_game(dc, bounds, 0);
+    GdiFlush();
+    memcpy(pixels, bits, frame_bytes);
+    view = saved;
+    console_visible = overlay;
+    cursor_visible = cursor;
+    text_mouse = mouse;
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    return 1;
 }
 
 static void paint(HWND hwnd)
@@ -589,7 +694,7 @@ static void paint(HWND hwnd)
     if (mode_picker_active())
         paint_mode_picker(dc, client);
     else
-        paint_game(dc, client);
+        paint_game(dc, client, direction_input);
     if (old_bitmap) {
         BitBlt(target, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
         SelectObject(buffer, old_bitmap);
@@ -758,7 +863,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             sidebar_wheel %= WHEEL_DELTA;
             if (steps)
                 view.confirm_item = -1;
-            scroll_sidebar(-3 * steps, sidebar_visible_rows(grid.height));
+            scroll_sidebar(grid, point, -3 * steps);
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
@@ -861,7 +966,7 @@ void rogue_set_direction_input(int enabled)
 {
     direction_input = enabled;
     refresh_hover(window);
-    if (window && view.tracking_mouse)
+    if (window)
         InvalidateRect(window, NULL, FALSE);
 }
 

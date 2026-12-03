@@ -5,16 +5,13 @@
 #include <wchar.h>
 
 
-#ifdef ROGUE_SOUND
-#include "sound.h"
-#endif
 #include "../food.h"
 
 static const COLORREF sidebar_background = RGB(24, 32, 32);
 static const COLORREF swap_highlight = RGB(242, 230, 174);
 static const COLORREF wielded_highlight = RGB(255, 216, 96);
-static int sidebar_offset;
-void sidebar_reset(void) { sidebar_offset = 0; }
+static int sidebar_offset, seen_offset;
+void sidebar_reset(void) { sidebar_offset = seen_offset = 0; }
 
 static const struct {
     char command;
@@ -69,21 +66,34 @@ static int sidebar_row_height(int cell_height)
     return cell_height > 1 ? cell_height * 5 / 6 : 1;
 }
 
-int sidebar_visible_rows(int cell_height)
+struct list_rows { int inventory, seen; };
+
+static struct list_rows list_rows(int cell_height)
 {
-    return (current_view->rows + 1) * cell_height / sidebar_row_height(cell_height) -
-        inventory_start_row - 1;
+    /* Keep the action footer clear. Only a populated Seen list needs a heading and spacer. */
+    int total = (current_view->rows + 1) * cell_height / sidebar_row_height(cell_height)
+                - inventory_start_row - 1;
+    int sightings = current_view->status.sighting_count;
+    if (sightings) total -= 2;
+    int inventory = min(current_view->status.item_count, max(1, total - min(7, sightings)));
+    return (struct list_rows){inventory, max(0, total - inventory)};
 }
 
-void scroll_sidebar(int amount, int visible_rows)
+static int list_offset(int offset, int count, int rows)
 {
-    int sightings = current_view->status.enemies.kinds + current_view->status.floor_items.kinds;
-    int last = current_view->status.item_count + (sightings ? sightings + 2 : 0) - visible_rows;
-    sidebar_offset += amount;
-    if (sidebar_offset > last)
-        sidebar_offset = last;
-    if (sidebar_offset < 0)
-        sidebar_offset = 0;
+    return max(0, min(offset, count - rows));
+}
+
+void scroll_sidebar(struct grid_layout grid, POINT point, int amount)
+{
+    RECT panel = sidebar_bounds(grid);
+    int row = (point.y - panel.top) / sidebar_row_height(grid.height);
+    struct list_rows rows = list_rows(grid.height);
+    if (row >= inventory_start_row - 1 && row < inventory_start_row + rows.inventory)
+        sidebar_offset = list_offset(sidebar_offset + amount, current_view->status.item_count, rows.inventory);
+    else if (row >= inventory_start_row + rows.inventory + 1 &&
+             point.y < action_footer(grid).top)
+        seen_offset = list_offset(seen_offset + amount, current_view->status.sighting_count, rows.seen);
 }
 
 static void sidebar_text(HDC dc, RECT line, int baseline, COLORREF color, const char *text)
@@ -142,7 +152,7 @@ int inventory_at(struct grid_layout grid, POINT point)
     if (!PtInRect(&panel, point))
         return -1;
     int row = (point.y - panel.top) / sidebar_row_height(grid.height) - inventory_start_row;
-    if (row < 0 || row >= sidebar_visible_rows(grid.height) ||
+    if (row < 0 || row >= list_rows(grid.height).inventory ||
         sidebar_offset + row >= current_view->status.item_count)
         return -1;
     return sidebar_offset + row;
@@ -181,38 +191,15 @@ static void draw_item_action(HDC dc, struct grid_layout grid, int baseline, int 
     sidebar_text(dc, footer, baseline, foreground, "[N]o");
 }
 
-static void draw_sightings(HDC dc, RECT *line, int baseline, int height, int end,
-                           int *position, const struct display_sightings *sightings,
-                           COLORREF color, int divider)
+static void draw_scroll_thumb(HDC dc, RECT header, int height, int offset, int count, int rows)
 {
-    int row = *position;
-    *position += sightings->kinds;
-    for (int glyph = 0; glyph < 128 && row < end; ++glyph) {
-        int count = sightings->glyphs[glyph];
-        if (!count)
-            continue;
-        if (row++ < sidebar_offset) {
-            divider = 0;
-            continue;
-        }
-        OffsetRect(line, 0, height);
-        if (divider) {
-            RECT rule = *line;
-            rule.bottom = rule.top + 1;
-            SetBkColor(dc, RGB(60, 74, 72));
-            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &rule, NULL, 0, NULL);
-            divider = 0;
-        }
-        char text[96];
-        const char *description = sightings->descriptions[glyph];
-        if (!description)
-            description = "";
-        if (count == 1)
-            snprintf(text, sizeof(text), "%c  %s", glyph, description);
-        else
-            snprintf(text, sizeof(text), "%c  %s x%d", glyph, description, count);
-        sidebar_text(dc, *line, baseline, item_color(glyph, color), text);
-    }
+    if (rows <= 0 || count <= rows) return;
+    int track = rows * height;
+    int thumb = max(3, track * rows / count);
+    int top = header.bottom + (track - thumb) * offset / (count - rows);
+    RECT bar = {header.left - 4, top, header.left - 2, top + thumb};
+    SetDCBrushColor(dc, RGB(108, 130, 122));
+    FillRect(dc, &bar, (HBRUSH)GetStockObject(DC_BRUSH));
 }
 
 void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
@@ -239,8 +226,10 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
     SetBkMode(dc, TRANSPARENT);
     int height = sidebar_row_height(grid.height);
     int baseline = (height - font->tmHeight) / 2 + font->tmAscent;
-    int visible_rows = sidebar_visible_rows(grid.height);
-    scroll_sidebar(0, visible_rows);
+    struct list_rows rows = list_rows(grid.height);
+    int visible_rows = rows.inventory;
+    sidebar_offset = list_offset(sidebar_offset, current_view->status.item_count, visible_rows);
+    seen_offset = list_offset(seen_offset, current_view->status.sighting_count, rows.seen);
     RECT line = {panel.left + grid.width, panel.top, panel.right - grid.width,
                  panel.top + height};
     snprintf(details, sizeof(details), "Character [Level %d]", current_view->status.level);
@@ -298,35 +287,48 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
     }
 
     OffsetRect(&line, 0, 4 * height);
-#ifdef ROGUE_SOUND
-    const char *zone = snd_zone_name(current_view->status.dungeon_level);
-    if (zone != NULL)
-        snprintf(details, sizeof(details), "Dungeon level %d (%s)", current_view->status.dungeon_level, zone);
-    else
-#endif
-    snprintf(details, sizeof(details), "Dungeon level %d", current_view->status.dungeon_level);
-    sidebar_text(dc, line, baseline, foreground, details);
-    OffsetRect(&line, 0, height);
-    snprintf(details, sizeof(details), "Strength      %u/%u", current_view->status.strength, current_view->status.max_strength);
-    sidebar_text(dc, line, baseline, foreground, details);
-    OffsetRect(&line, 0, height);
-    snprintf(details, sizeof(details), "Armor class   %d", current_view->status.armor);
-    sidebar_text(dc, line, baseline, foreground, details);
-    OffsetRect(&line, 0, height);
-    snprintf(details, sizeof(details), "Gold          %d", current_view->status.gold);
-    sidebar_text(dc, line, baseline, foreground, details);
+    char armor[24];
+    snprintf(armor, sizeof armor, "Armor: %d", current_view->status.armor);
+    SIZE armor_size = {0};
+    GetTextExtentPoint32A(dc, armor, (int)strlen(armor), &armor_size);
+    RECT armor_line = line, strength_line = line;
+    armor_line.left = line.right - armor_size.cx;
+    strength_line.right = armor_line.left - grid.width;
+    snprintf(details, sizeof details, "Strength: %u/%u",
+             current_view->status.strength, current_view->status.max_strength);
+    sidebar_text(dc, strength_line, baseline, foreground, details);
+    sidebar_text(dc, armor_line, baseline, foreground, armor);
 
-    OffsetRect(&line, 0, 2 * height);
+    OffsetRect(&line, 0, height);
     int end = sidebar_offset + visible_rows;
     int pack_end = end < current_view->status.item_count ? end : current_view->status.item_count;
-    if (sidebar_offset > 0 && sidebar_offset >= current_view->status.item_count)
-        details[0] = '\0';
-    else if (current_view->status.item_count > visible_rows)
+    draw_scroll_thumb(dc, line, height, sidebar_offset, current_view->status.item_count, visible_rows);
+    if (current_view->status.item_count > visible_rows)
         snprintf(details, sizeof(details), "Inventory %d-%d of %d",
                  sidebar_offset + 1, pack_end, current_view->status.item_count);
     else
         snprintf(details, sizeof(details), "Inventory (%d)", current_view->status.item_count);
-    sidebar_text(dc, line, baseline, highlight, details);
+    char gold[16];
+    snprintf(gold, sizeof gold, "%d", current_view->status.gold);
+    SIZE amount = {0};
+    GetTextExtentPoint32A(dc, gold, (int)strlen(gold), &amount);
+    RECT value = line, title = line;
+    value.left = value.right - amount.cx;
+    int coin_size = sidebar_icon_size(line, grid.width);
+    int coin_left = value.left - max(2, grid.width / 3) - coin_size;
+    SIZE gold_label = {0};
+    GetTextExtentPoint32A(dc, "Gold", 4, &gold_label);
+    RECT label = line;
+    label.right = coin_left - max(2, grid.width / 3);
+    label.left = label.right - gold_label.cx;
+    title.right = label.left - grid.width / 2;
+    SIZE heading = {0};
+    GetTextExtentPoint32A(dc, details, (int)strlen(details), &heading);
+    sidebar_text(dc, title, baseline, highlight, heading.cx <= title.right - title.left ? details : "Inventory");
+    COLORREF coin_color = item_color('*', RGB(244, 200, 86));
+    sidebar_text(dc, label, baseline, coin_color, "Gold");
+    draw_item_sprite(dc, coin_left, line.top + (height - coin_size)/2, coin_size, '*', coin_color);
+    sidebar_text(dc, value, baseline, coin_color, gold);
     int hovered = current_view->tracking_mouse ? inventory_at(grid, current_view->mouse) : -1;
     for (int i = sidebar_offset; i < pack_end; ++i) {
         const struct display_item *item = &current_view->status.items[i];
@@ -373,19 +375,23 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
         if (show_tab)
             sidebar_text(dc, badge, baseline, swap_highlight, "[Tab]");
     }
-    if (current_view->status.enemies.kinds || current_view->status.floor_items.kinds) {
-        int position = current_view->status.item_count;
-        if (position >= sidebar_offset && position < end)
-            OffsetRect(&line, 0, height);
-        if (++position >= sidebar_offset && position < end) {
-            OffsetRect(&line, 0, height);
-            sidebar_text(dc, line, baseline, highlight, "Seen");
+    OffsetRect(&line, 0, 2 * height);
+    if (current_view->status.sighting_count)
+        sidebar_text(dc, line, baseline, highlight, "Seen");
+    int count = current_view->status.sighting_count;
+    draw_scroll_thumb(dc, line, height, seen_offset, count, rows.seen);
+    for (int i = seen_offset; i < min(count, seen_offset + rows.seen); ++i) {
+        const struct display_sighting *entry = &current_view->status.sightings[i];
+        OffsetRect(&line, 0, height);
+        if (i > seen_offset && !entry->enemy && current_view->status.sightings[i-1].enemy) {
+            RECT rule = line;
+            rule.bottom = rule.top + 1;
+            SetDCBrushColor(dc, RGB(60, 74, 72));
+            FillRect(dc, &rule, (HBRUSH)GetStockObject(DC_BRUSH));
         }
-        ++position;
-        draw_sightings(dc, &line, baseline, height, end, &position,
-                       &current_view->status.enemies, enemy_color, 0);
-        draw_sightings(dc, &line, baseline, height, end, &position,
-                       &current_view->status.floor_items, foreground, current_view->status.enemies.kinds != 0);
+        const char *description = current_view->describe_tile(entry->glyph);
+        snprintf(details, sizeof details, "%c  %s", entry->glyph, description ? description : "");
+        sidebar_text(dc, line, baseline, entry->enemy ? enemy_color : item_color(entry->glyph, foreground), details);
     }
     draw_item_action(dc, grid, baseline, hovered);
     SetBkMode(dc, OPAQUE);
