@@ -29,6 +29,7 @@ static int command_input, direction_input, confirm_item = -1;
 static char clicked_item, clicked_hand, clicked_direction;
 /* text-screen mouse (see rogue_set_text_mouse in console.h) */
 static int text_mouse, text_row = -1, text_col = -1, text_down, text_wheel, text_wheel_acc;
+static int highlight_row = -1, highlight_col0, highlight_col1;
 
 static const struct {
     char command;
@@ -89,6 +90,9 @@ static const COLORREF foreground = RGB(212, 227, 210);
 static const COLORREF highlight = RGB(237, 188, 104);
 static const COLORREF swap_highlight = RGB(242, 230, 174);
 static const COLORREF enemy_color = RGB(232, 151, 149);
+static const COLORREF hover_background = RGB(33, 46, 48);
+/* background behind ordinary cells; the paint loop swaps it inside the hover band */
+static COLORREF cell_background = RGB(18, 24, 25);
 
 static void append_history(const char *message, size_t remaining)
 {
@@ -328,7 +332,7 @@ static void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeo
     int standout_cell = (cell & A_STANDOUT) != 0;
     int enemy = dungeon_tile && glyph >= 'A' && glyph <= 'Z';
     SetTextColor(dc, enemy ? enemy_color : standout_cell ? background : foreground);
-    SetBkColor(dc, standout_cell ? (enemy ? RGB(78, 41, 43) : highlight) : background);
+    SetBkColor(dc, standout_cell ? (enemy ? RGB(78, 41, 43) : highlight) : cell_background);
     ExtTextOutW(dc, bounds.left, bounds.top + baseline, ETO_OPAQUE | ETO_CLIPPED,
                 &bounds, &glyph, 1, NULL);
 }
@@ -859,8 +863,20 @@ void rogue_set_text_mouse(int enabled)
         ReleaseCapture();
     text_row = text_col = -1;
     text_down = text_wheel = text_wheel_acc = 0;
+    highlight_row = -1;
     if (pending_key == ROGUE_MOUSE_KEY)
         pending_key = ERR;
+}
+
+void rogue_text_highlight(int row, int col0, int col1)
+{
+    if (row == highlight_row && (row < 0 || (col0 == highlight_col0 && col1 == highlight_col1)))
+        return;
+    highlight_row = row;
+    highlight_col0 = col0;
+    highlight_col1 = col1;
+    if (window)
+        InvalidateRect(window, NULL, FALSE);
 }
 
 void rogue_text_mouse(int *row, int *col, int *down, int *wheel)
@@ -981,12 +997,24 @@ static void paint(HWND hwnd)
     int show_player = player_cell_visible();
     int show_status = !console_visible && status_visible;
     int text_rows = rows - show_status;
+    int band = text_mouse_active() && highlight_row >= 0 && highlight_row < text_rows;
+    if (band) {                         /* hovered line on a text screen */
+        RECT strip = { left + highlight_col0 * width - width / 2, top + highlight_row * height,
+                       left + (highlight_col1 + 1) * width + width / 2,
+                       top + (highlight_row + 1) * height };
+        HBRUSH hover = CreateSolidBrush(hover_background);
+        FillRect(dc, &strip, hover);
+        DeleteObject(hover);
+    }
     for (int row = 0; row < text_rows; ++row) {
         for (int col = 0; col < cols; ++col) {
             chtype cell = console_visible ? console_cell(row, col) : frame[row * cols + col];
             RECT bounds = { left + col * width, top + row * height,
                             left + (col + 1) * width, top + (row + 1) * height };
             int is_player = show_player && row == player_row && col == player_col;
+            cell_background = band && row == highlight_row &&
+                              col >= highlight_col0 && col <= highlight_col1 ?
+                              hover_background : background;
             if (!is_player && cell != ' ')
                 draw_cell(dc, bounds, baseline, cell, show_status && row > 0);
             if (!console_visible && !is_player && cursor_visible &&
@@ -998,6 +1026,7 @@ static void paint(HWND hwnd)
             }
         }
     }
+    cell_background = background;
     if (show_status)
         draw_shots(dc, grid, baseline);
     if (show_player) {

@@ -34,6 +34,8 @@ void rogue_clear_shots(void);
 #define ROGUE_MOUSE_KEY 0x1E
 void rogue_set_text_mouse(int enabled);
 void rogue_text_mouse(int *row, int *col, int *down, int *wheel);
+/* subtle background band behind text cells col0..col1 of row (-1 = none) */
+void rogue_text_highlight(int row, int col0, int col1);
 #else
 #define rogue_printf printf
 #define rogue_putchar putchar

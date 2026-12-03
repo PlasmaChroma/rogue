@@ -39,6 +39,8 @@ struct optstruct {
 typedef struct optstruct	OPTION;
 
 void	pr_optname(OPTION *op);
+static void	sync_sf(void);
+static bool	sf_shown;	/* see_floor as last drawn on the map */
 
 #ifdef ROGUE_SOUND
 /*
@@ -62,6 +64,9 @@ static void	slider_set(int id, int value);
 #define OPT_MOUSE
 static int	slider_active = -1;	/* optlist index being keyed, or -1 */
 static int	slider_hover = -1;	/* optlist index showing a hover hint */
+static int	opt_current = -1;	/* optlist index of the active prompt */
+static int	opt_jump = -1;		/* clicked line to move the prompt to */
+static int	opt_was_down;		/* mouse button state last time */
 static char	opt_readchar(void);
 #else
 #define opt_readchar()	readchar()
@@ -121,14 +126,28 @@ option()
      * Set values
      */
 #ifdef OPT_MOUSE
-    rogue_set_text_mouse(TRUE);		/* sliders work by mouse throughout */
+    rogue_set_text_mouse(TRUE);		/* the whole screen takes the mouse */
     slider_hover = -1;
+    opt_was_down = FALSE;
 #endif
+    sf_shown = see_floor;
     wmove(hw, 0, 0);
     for (op = optlist; op <= &optlist[NUM_OPTS-1]; op++)
     {
 	pr_optname(op);
+#ifdef OPT_MOUSE
+	opt_current = (int)(op - optlist);
+	opt_jump = -1;
+#endif
 	retval = (*op->o_getfunc)(op->o_opt, hw);
+#ifdef OPT_MOUSE
+	if (retval == NORM && opt_jump >= 0)	/* a click moved the prompt */
+	{
+	    wmove(hw, opt_jump, 0);
+	    op = &optlist[opt_jump] - 1;
+	    continue;
+	}
+#endif
 	if (retval)
 	{
 	    if (retval == QUIT)
@@ -150,6 +169,7 @@ option()
      */
 #ifdef OPT_MOUSE
     rogue_set_text_mouse(FALSE);
+    opt_current = -1;
 #endif
 #ifdef ROGUE_SOUND
     snd_save_settings(sound_settings_file());
@@ -300,22 +320,68 @@ draw_slider_line(OPTION *op, int hover)
 }
 
 #ifdef OPT_MOUSE
+/* column where an option's value starts (after its 'Prompt ("name"): ') */
+static int
+opt_value_col(OPTION *op)
+{
+    return (int)(strlen(op->o_prompt) + strlen(op->o_name)) + 7;
+}
+
+/* last column of an option's line, for the hover highlight */
+static int
+opt_line_end(OPTION *op)
+{
+    int len;
+
+    if (op->o_putfunc == put_slider)
+	len = SLIDER_STEPS + 7;
+    else if (op->o_putfunc == put_bool)
+	len = 5;
+    else if (op->o_putfunc == put_inv_t)
+	len = (int) strlen(inv_t_name[*(int *) op->o_opt]);
+    else
+	len = (int) strlen((char *) op->o_opt);
+    return opt_value_col(op) + (len < 5 ? 5 : len) - 1;
+}
+
+/* rewrite one option's value in place on the options screen */
+static void
+opt_redraw_value(OPTION *op)
+{
+    if (op->o_putfunc == put_slider)
+    {
+	draw_slider_line(op, -1);
+	return;
+    }
+    wmove(hw, (int)(op - optlist), opt_value_col(op));
+    (*op->o_putfunc)(op->o_opt);
+    wclrtoeol(hw);
+}
+
 /*
  * option_mouse:
- *	The mouse moved, clicked or wheeled on the options screen: adjust
- *	the slider under it and keep the hover hint up to date.
+ *	The mouse moved, clicked or wheeled on the options screen.  The
+ *	hovered line gets a highlight; a click toggles a True/False option,
+ *	cycles the inventory style, sets a slider (dragging works too), or
+ *	moves the prompt to a text option so it can be typed.  Returns a key
+ *	to hand to the current prompt ('\n' to finish it for a move), or 0.
  */
-static void
+static char
 option_mouse()
 {
     OPTION *hit = NULL;
-    int row, col, down, wheel, oy, ox, bar, hover = -1, id;
+    int row, col, down, wheel, oy, ox, bar, hover = -1, id, click, index;
+    char key = 0;
 
     getyx(hw, oy, ox);
     rogue_text_mouse(&row, &col, &down, &wheel);
-    if (row >= 0 && row < (int) NUM_OPTS && optlist[row].o_putfunc == put_slider)
+    click = down && !opt_was_down;
+    opt_was_down = down;
+    if (row >= 0 && row < (int) NUM_OPTS && col >= 0 && col <= opt_line_end(&optlist[row]) + 1)
 	hit = &optlist[row];
-    if (hit != NULL)
+    index = hit != NULL ? (int)(hit - optlist) : -1;
+
+    if (hit != NULL && hit->o_putfunc == put_slider)
     {
 	id = *(int *) hit->o_opt;
 	bar = slider_bar_col(hit);
@@ -325,22 +391,48 @@ option_mouse()
 		    col >= bar + SLIDER_STEPS ? 100 : (col - bar + 1) * 100 / SLIDER_STEPS;
 	if (down && hover >= 0)
 	    slider_change(id, hover);
+	else if (click && index != opt_current)
+	    key = '\n', opt_jump = index;	/* keyboard-edit this slider */
 	if (wheel != 0)
 	    slider_change(id, slider_get(id) + wheel * 5);
     }
-    if (slider_hover >= 0 && (hit == NULL || hit - optlist != slider_hover))
+    else if (hit != NULL && click)
+    {
+	if (hit->o_putfunc == put_bool)
+	{
+	    *(bool *) hit->o_opt = !*(bool *) hit->o_opt;
+	    if (hit->o_opt == &see_floor)
+		sync_sf();
+	    opt_redraw_value(hit);
+	}
+	else if (hit->o_putfunc == put_inv_t)
+	{
+	    inv_type = (inv_type + 1) % (INV_CLEAR + 1);
+	    opt_redraw_value(hit);
+	}
+	else if (index != opt_current)		/* text: go and type it */
+	    key = '\n', opt_jump = index;
+    }
+
+    /* slider hover hint, then the highlight band */
+    if (slider_hover >= 0 && slider_hover != index)
 	draw_slider_line(&optlist[slider_hover], -1);
-    slider_hover = hit != NULL ? (int)(hit - optlist) : -1;
-    if (hit != NULL)
+    slider_hover = hit != NULL && hit->o_putfunc == put_slider ? index : -1;
+    if (slider_hover >= 0)
 	draw_slider_line(hit, down ? -1 : hover);
+    if (hit != NULL)
+	rogue_text_highlight(index, 0, opt_line_end(hit) + (slider_hover >= 0 ? 15 : 0));
+    else
+	rogue_text_highlight(-1, 0, 0);
     wmove(hw, oy, ox);
     wrefresh(hw);
+    return key;
 }
 
 /*
  * opt_readchar:
  *	readchar() for the options screen: handles mouse events itself
- *	and returns only real keys.
+ *	and returns only real keys (or '\n' when a click moves the prompt).
  */
 static char
 opt_readchar()
@@ -348,7 +440,8 @@ opt_readchar()
     char c;
 
     while ((c = readchar()) == ROGUE_MOUSE_KEY)
-	option_mouse();
+	if ((c = option_mouse()) != 0)
+	    return c;
     return c;
 }
 #endif
@@ -471,23 +564,33 @@ int
 get_sf(void *vp, WINDOW *win)
 {
     bool	*bp = (bool *) vp;
-    bool	was_sf;
     int		retval;
 
-    was_sf = see_floor;
+    sf_shown = see_floor;
     retval = get_bool(bp, win);
     if (retval == QUIT) return(QUIT);
-    if (was_sf != see_floor)
-    {
-	if (!see_floor) {
-	    see_floor = TRUE;
-	    erase_lamp(&hero, proom);
-	    see_floor = FALSE;
-	}
-	else
-	    look(FALSE);
-    }
+    sync_sf();
     return(NORM);
+}
+
+/*
+ * sync_sf:
+ *	Bring the map in line with see_floor after it changed (by key or
+ *	by a click on the options screen); safe to call when it didn't.
+ */
+static void
+sync_sf()
+{
+    if (sf_shown == see_floor)
+	return;
+    if (!see_floor) {
+	see_floor = TRUE;
+	erase_lamp(&hero, proom);
+	see_floor = FALSE;
+    }
+    else
+	look(FALSE);
+    sf_shown = see_floor;
 }
 
 /*

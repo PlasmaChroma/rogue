@@ -42,7 +42,7 @@ $map = [ordered]@{
                    'i:impactSoft_heavy_002', 'i:impactSoft_heavy_003',
                    'i:impactSoft_heavy_004'
     throw        = 'r:drawKnife1', 'r:drawKnife2'
-    # (no bow in either pack: "shoot" comes from the placeholders)
+    # ("shoot" is layered from wood + cloth below: neither pack has a bow)
     missile_hit  = 'i:impactSoft_medium_000', 'i:impactSoft_medium_001',
                    'i:impactSoft_medium_002', 'i:impactSoft_medium_003',
                    'i:impactSoft_medium_004'
@@ -69,6 +69,14 @@ $map = [ordered]@{
 $stairs = @(
     @('i:footstep_concrete_000', 'i:footstep_concrete_001', 'i:footstep_concrete_002'),
     @('i:footstep_concrete_003', 'i:footstep_concrete_004', 'i:footstep_concrete_000')
+)
+
+# Bow shot: a wooden knock for the bow limbs (pitched down, muffled) under a
+# sped-up cloth swish for the arrow leaving.  [wood, swish, wood pitch].
+$shoot = @(
+    @('i:impactWood_light_000',  'r:cloth2', 0.90),
+    @('i:impactWood_light_002',  'r:cloth4', 0.85),
+    @('i:impactPlank_medium_001', 'r:cloth1', 0.95)
 )
 
 if (!(Get-Command $Ffmpeg -ErrorAction SilentlyContinue)) {
@@ -116,6 +124,21 @@ try {
             '[1]adelay=300|300[b];[2]adelay=600|600,volume=0.8[c];[0][b][c]amix=inputs=3:normalize=0' `
             -c:a pcm_s16le $out
         if ($LASTEXITCODE -ne 0) { throw "ffmpeg failed building stairs" }
+        $i++; $count++
+    }
+
+    $i = 0
+    foreach ($layers in $shoot) {
+        $wood, $swish, $pitch = $layers
+        $out = Join-Path $OutDir (Get-VariantName 'shoot' $i)
+        $graph = ("[0]aformat=channel_layouts=stereo,aresample=44100,asetrate={0},aresample=44100," +
+                  "lowpass=f=1800,volume=0.8[w];" +
+                  "[1]aformat=channel_layouts=stereo,aresample=44100,asetrate=70560,aresample=44100," +
+                  "highpass=f=1400,atrim=0:0.22,afade=t=out:st=0.06:d=0.16,adelay=12|12,volume=1.1[s];" +
+                  "[w][s]amix=inputs=2:normalize=0,atrim=0:0.6") -f [int](44100 * $pitch)
+        & $Ffmpeg -hide_banner -loglevel error -y -i (Resolve-Source $wood) -i (Resolve-Source $swish) `
+            -filter_complex $graph -c:a pcm_s16le $out
+        if ($LASTEXITCODE -ne 0) { throw "ffmpeg failed building shoot" }
         $i++; $count++
     }
 
