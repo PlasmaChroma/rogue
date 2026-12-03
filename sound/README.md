@@ -68,7 +68,9 @@ Every call is safe if `snd_init` failed, so the game never has to check.
 | `player_hit`, `player_crit`, `player_miss` | you attack |
 | `monster_hit`, `monster_miss` | a monster attacks you |
 | `monster_die` | you kill something |
-| `throw` | you throw/fire a missile |
+| `throw` | you throw something by hand (dagger, dart, spear) |
+| `shoot` | you fire an arrow from a wielded bow (placeholder twang: no bow in the Kenney packs) |
+| `missile_hit`, `missile_miss` | a thrown/fired missile strikes a monster, or misses / hits a wall |
 | `pickup`, `gold`, `drop` | items |
 | `equip`, `unequip` | armor / weapon / rings |
 | `quaff`, `read`, `zap`, `eat` | using items |

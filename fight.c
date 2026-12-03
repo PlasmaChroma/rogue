@@ -532,7 +532,7 @@ prname(char *mname, bool upper)
 void
 thunk(THING *weap, char *mname, bool noend)
 {
-    SOUND(SND_PLAYER_HIT);
+    SOUND(SND_MISSILE_HIT);
     if (to_death)
 	return;
     if (weap->o_type == WEAPON)
@@ -625,7 +625,7 @@ miss(char *er, char *ee, bool noend)
 void
 bounce(THING *weap, char *mname, bool noend)
 {
-    SOUND(SND_PLAYER_MISS);
+    SOUND(SND_MISSILE_MISS);
     if (to_death)
 	return;
     if (weap->o_type == WEAPON)

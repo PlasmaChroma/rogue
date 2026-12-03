@@ -19,7 +19,10 @@ typedef enum {
     SND_MONSTER_HIT,        /* a monster hits you */
     SND_MONSTER_MISS,       /* a monster misses you */
     SND_MONSTER_DIE,        /* you killed something */
-    SND_THROW,              /* you throw / fire a missile */
+    SND_THROW,              /* you throw something by hand (dagger, dart) */
+    SND_SHOOT,              /* you fire an arrow from a bow */
+    SND_MISSILE_HIT,        /* a thrown or fired missile strikes a monster */
+    SND_MISSILE_MISS,       /* it misses, or lands against a wall */
     /* items */
     SND_PICKUP,             /* item added to your pack */
     SND_GOLD,               /* gold picked up */

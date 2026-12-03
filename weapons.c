@@ -84,15 +84,21 @@ missile(int ydelta, int xdelta)
     if (!dropcheck(obj) || is_current(obj))
 	return;
     obj = leave_pack(obj, TRUE, FALSE);
+    /* arrows from a wielded bow are shot; everything else is thrown */
+    SOUND(cur_weapon != NULL && obj->o_launch == cur_weapon->o_which ?
+	  SND_SHOOT : SND_THROW);
     do_motion(obj, ydelta, xdelta);
     /*
      * AHA! Here it has hit something.  If it is a wall or a door,
-    SOUND(SND_THROW);
      * or if it misses (combat) the monster, put it on the floor
      */
-    if (moat(obj->o_pos.y, obj->o_pos.x) == NULL ||
-	!hit_monster(unc(obj->o_pos), obj))
-	    fall(obj, TRUE);
+    if (moat(obj->o_pos.y, obj->o_pos.x) == NULL)
+    {
+	SOUND(SND_MISSILE_MISS);	/* clatters against a wall */
+	fall(obj, TRUE);
+    }
+    else if (!hit_monster(unc(obj->o_pos), obj))
+	fall(obj, TRUE);
 }
 
 /*

@@ -42,6 +42,13 @@ $map = [ordered]@{
                    'i:impactSoft_heavy_002', 'i:impactSoft_heavy_003',
                    'i:impactSoft_heavy_004'
     throw        = 'r:drawKnife1', 'r:drawKnife2'
+    # (no bow in either pack: "shoot" comes from the placeholders)
+    missile_hit  = 'i:impactSoft_medium_000', 'i:impactSoft_medium_001',
+                   'i:impactSoft_medium_002', 'i:impactSoft_medium_003',
+                   'i:impactSoft_medium_004'
+    missile_miss = 'i:impactWood_light_000', 'i:impactWood_light_001',
+                   'i:impactWood_light_002', 'i:impactWood_light_003',
+                   'i:impactWood_light_004'
     pickup       = 'r:handleSmallLeather', 'r:handleSmallLeather2',
                    'r:beltHandle1', 'r:beltHandle2'
     gold         = 'r:handleCoins', 'r:handleCoins2'
