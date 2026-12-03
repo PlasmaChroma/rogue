@@ -2079,7 +2079,13 @@ rs_restore_file(FILE *inf)
     rs_read_sticks(inf);
     rs_read_int(inf,&orig_dsusp);
     rs_read_chars(inf, fruit, MAXSTR);
+#ifdef ROGUE_WIN_SCREEN
+    /* The current machine supplies the data folder, including for old saves. */
+    char saved_home[MAXSTR];
+    rs_read_chars(inf, saved_home, MAXSTR);
+#else
     rs_read_chars(inf, home, MAXSTR);
+#endif
     rs_read_new_strings(inf,inv_t_name,3);
     rs_read_char(inf, &l_last_comm);
     rs_read_char(inf, &l_last_dir);

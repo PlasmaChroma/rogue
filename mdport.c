@@ -508,6 +508,44 @@ md_gethomedir()
     return(homedir);
 }
 
+#ifdef ROGUE_WIN_SCREEN
+/* Move only known game files. A conflicting older copy is retained under
+ * a separate name so a consumed save cannot reappear on a later launch. */
+int
+md_prepare_game_folder(const char *documents, char *folder, size_t capacity)
+{
+    static const char *const files[] = {
+        "rogue.save", "rogue.scr", "rogue-options.ini", "rogue-sound.ini"
+    };
+    int len = snprintf(folder, capacity, "%sRogue", documents);
+    if (!*documents || len < 0 || (size_t)len + 2 > capacity)
+        return 0;
+    if (!CreateDirectoryA(folder, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return 0;
+    DWORD attrs = GetFileAttributesA(folder);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    strcat(folder, "\\");
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) {
+        char src[MAXSTR + 64], dst[MAXSTR + 64];
+        snprintf(src, sizeof src, "%s%s", documents, files[i]);
+        snprintf(dst, sizeof dst, "%s%s", folder, files[i]);
+        attrs = GetFileAttributesA(src);
+        if (attrs == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
+            continue;
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return 0;
+        for (unsigned copy = 1; !MoveFileA(src, dst); ++copy) {
+            DWORD err = GetLastError();
+            if (err != ERROR_ALREADY_EXISTS && err != ERROR_FILE_EXISTS)
+                return 0;
+            snprintf(dst, sizeof dst, "%slegacy-%u-%s", folder, copy, files[i]);
+        }
+    }
+    return 1;
+}
+#endif
+
 void
 md_sleep(int s)
 {

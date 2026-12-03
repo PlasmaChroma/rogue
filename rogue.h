@@ -131,9 +131,7 @@ char	*sound_settings_file(void);	/* options.c */
 #define HEALTIME	30
 #define HUHDURATION	20
 #define SEEDURATION	850
-#define HUNGERTIME	1300
-#define MORETIME	150
-#define STOMACHSIZE	2000
+#include "food.h"
 #define STARVETIME	850
 #define ESCAPE		27
 #define LEFT		0

@@ -5,6 +5,7 @@
 #include "display.h"
 #include "item_icons.h"
 #include "../console.h"
+#include "../food.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -31,6 +32,23 @@ static char clicked_item, clicked_hand, clicked_direction;
 /* text-screen mouse (see rogue_set_text_mouse in console.h) */
 static int text_mouse, text_row = -1, text_col = -1, text_down, text_wheel, text_wheel_acc;
 static int highlight_row = -1, highlight_col0, highlight_col1;
+static struct volume_slider { int row, col, cells, value; } volume_sliders[4];
+static int pointer_x, pointer_cell_width;
+
+void rogue_volume_slider(int id, int row, int col, int cells, int value)
+{
+    volume_sliders[id] = (struct volume_slider){row, col, cells, value};
+}
+
+int rogue_volume_at_pointer(int id)
+{
+    struct volume_slider s = volume_sliders[id];
+    int offset = pointer_x - s.col * pointer_cell_width;
+    int span = s.cells * pointer_cell_width - 1;
+    if (span <= 0 || text_row != s.row || offset < 0 || offset > span)
+        return -1;
+    return (offset * 100 + span / 2) / span;
+}
 
 static const struct {
     char command;
@@ -87,6 +105,7 @@ static const char history_title[] =
     " Message history   |   Up/Down, PgUp/PgDn to scroll   |   ` or Esc to return";
 
 static const COLORREF background = RGB(18, 24, 25);
+static const COLORREF sidebar_background = RGB(24, 32, 32);
 static const COLORREF foreground = RGB(212, 227, 210);
 static const COLORREF highlight = RGB(237, 188, 104);
 static const COLORREF swap_highlight = RGB(242, 230, 174);
@@ -683,7 +702,7 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
         swprintf(xp_label, sizeof(xp_label) / sizeof(*xp_label),
                  L"XP %d MAX", status.xp);
     RECT panel = sidebar_bounds(grid);
-    SetBkColor(dc, RGB(24, 32, 32));
+    SetBkColor(dc, sidebar_background);
     ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &panel, NULL, 0, NULL);
     double hp_fraction = (double)status.hp / status.hp_limit;
 
@@ -707,24 +726,33 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
     {
         // Food as a bar under XP, out of the stomach's capacity (STOMACHSIZE
         // in rogue.h), with a tick where "Hungry" starts (MORETIME * 2).
-        enum { FOOD_MAX = 2000, FOOD_HUNGRY = 300 };
         WCHAR food_label[40];
         RECT bar = {xp.left, xp.top + height, xp.right, xp.bottom + height};
+        int marker_height = min(4, max(2, height / 5));
+        bar.bottom -= marker_height;
         if (hunger_state == 0)
             swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
-                     L"Food %d/%d", status.food, FOOD_MAX);
+                     L"Food %d/%d", status.food, STOMACHSIZE);
         else
             swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
                      L"Food %d - %S", status.food, hunger[hunger_state]);
         // green like the food icon, amber when Hungry, red when Weak/Faint
-        draw_meter(dc, bar, line.bottom + 2 * height + baseline, (double)status.food / FOOD_MAX,
+        draw_meter(dc, bar, line.bottom + 2 * height + baseline - marker_height / 2, (double)status.food / STOMACHSIZE,
                    hunger_state >= 2 ? RGB(142, 51, 48) :
                    hunger_state == 1 ? RGB(150, 106, 32) : RGB(104, 140, 80), food_label);
         RECT tick = bar;
-        tick.left += (bar.right - bar.left) * FOOD_HUNGRY / FOOD_MAX;
+        tick.left += (bar.right - bar.left) * (2 * MORETIME) / STOMACHSIZE;
         tick.right = tick.left + 1;
         SetBkColor(dc, RGB(120, 130, 120));
         ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &tick, NULL, 0, NULL);
+        int center = bar.left + (bar.right - bar.left) * SAFE_MEAL_LEVEL / STOMACHSIZE;
+        HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
+        COLORREF previous = SetDCBrushColor(dc, RGB(176, 245, 151));
+        for (int y = 0; y < marker_height; ++y) {
+            RECT stripe = {center - y, bar.bottom + y, center + y + 1, bar.bottom + y + 1};
+            FillRect(dc, &stripe, brush);
+        }
+        SetDCBrushColor(dc, previous);
     }
 
     OffsetRect(&line, 0, 4 * height);
@@ -779,7 +807,7 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
             show_tab ? swap_highlight :
             item_color(item->glyph, active ? highlight : foreground);
         if (active || focused) {
-            COLORREF fill = focused ? RGB(46, 56, 51) : GetBkColor(dc);
+            COLORREF fill = focused ? RGB(46, 56, 51) : sidebar_background;
             if (active) {
                 // Mix in a quarter of the item color to keep the text legible.
                 fill = RGB((3 * GetRValue(fill) + GetRValue(color)) / 4,
@@ -989,7 +1017,10 @@ static int update_text_cell(HWND hwnd, POINT point)
         row = y / grid.height;
         col = x / grid.width;
     }
-    if (row == text_row && col == text_col)
+    int moved = x != pointer_x || pointer_cell_width != grid.width;
+    pointer_x = x;
+    pointer_cell_width = grid.width;
+    if (row == text_row && col == text_col && !moved)
         return 0;
     text_row = row;
     text_col = col;
@@ -999,6 +1030,8 @@ static int update_text_cell(HWND hwnd, POINT point)
 void rogue_set_text_mouse(int enabled)
 {
     text_mouse = enabled != 0;
+    if (!enabled)
+        memset(volume_sliders, 0, sizeof volume_sliders);
     if (text_down && window)
         ReleaseCapture();
     text_row = text_col = -1;
@@ -1167,6 +1200,28 @@ static void paint(HWND hwnd)
         }
     }
     cell_background = background;
+    if (!console_visible && text_mouse_active()) {
+        HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
+        for (int i = 0; i < 4; ++i) {
+            struct volume_slider s = volume_sliders[i];
+            if (!s.cells)
+                continue;
+            int x = left + s.col * width;
+            int y = top + s.row * height + height / 2;
+            int span = s.cells * width;
+            int thumb = x + (span - 1) * s.value / 100;
+            int thickness = max(2, height / 7);
+            RECT track = {x, y - thickness / 2, x + span, y + (thickness + 1) / 2};
+            SetDCBrushColor(dc, RGB(66, 78, 79));
+            FillRect(dc, &track, brush);
+            track.right = thumb + 1;
+            SetDCBrushColor(dc, RGB(112, 180, 156));
+            FillRect(dc, &track, brush);
+            RECT knob = {thumb - 2, y - height / 4, thumb + 3, y + height / 4 + 1};
+            SetDCBrushColor(dc, RGB(202, 236, 216));
+            FillRect(dc, &knob, brush);
+        }
+    }
     if (show_status)
         draw_shots(dc, grid, baseline);
     if (show_player) {

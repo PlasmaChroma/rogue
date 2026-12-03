@@ -214,7 +214,10 @@ are marked `[SYSTEM]`. Use Up/Down or
 Page Up/Page Down to scroll, Home/End to jump, and backtick or Esc to return
 to the dungeon. The `-s` option displays high scores in the game window.
 The in-game `!` command still opens a separate command shell on demand.
-High scores are stored in `Documents\rogue.scr`. On first use, Rogue can
+Settings, the default save, and high scores live in `Documents\Rogue`.
+On startup Rogue moves its loose files from Documents into this folder.
+If both locations contain a file, the older-location copy gets a `legacy-1-`
+prefix (or the next available number). On first use, Rogue can
 import an existing scoreboard from the launch directory or beside the executable.
 
 The left sidebar shows your character stats and inventory, including the
@@ -241,7 +244,7 @@ are red. Arrows and bolts glide along their grid paths, including bounces.
 Routine messages appear without a pause and stay available in history.
 
 Closing the game window saves the run. Launch Rogue again with no arguments
-to resume from the default save (`rogue.save` in your Documents folder, or
+to resume from the default save (`Documents\Rogue\rogue.save`, or
 the path set by `ROGUEOPTS=file=...`). A successful resume consumes the save,
 just like a manual restore. To start fresh, run `rogue.exe -n`. An existing
 save stays in place, so use `S` to choose another file for that new run.

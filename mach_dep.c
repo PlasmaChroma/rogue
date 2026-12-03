@@ -49,6 +49,7 @@
 #ifdef ROGUE_WIN_SCREEN
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+extern char home[];
 #endif
 #include <curses.h>
 #include "console.h"
@@ -143,7 +144,7 @@ open_score()
 #ifdef ROGUE_WIN_SCREEN
     if (scorefile_path[0] == '\0')
     {
-	const char *folder = md_gethomedir();
+	const char *folder = home;
 	snprintf(scorefile_path, sizeof(scorefile_path), "%s%s", folder, SCOREFILE);
 #ifdef LOCKFILE
 	snprintf(lockfile_path, sizeof(lockfile_path), "%s%s", folder, LOCKFILE);

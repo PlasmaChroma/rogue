@@ -188,7 +188,7 @@ option()
 
 /*
  * Options kept between games, in "rogue-options.ini" beside the save
- * file: for now only the x key's macro.  ROGUEOPTS is read after this
+ * file. Sound levels have their own settings file. ROGUEOPTS is read after this
  * file, so it still wins.
  */
 static char *
@@ -203,10 +203,10 @@ opts_file()
 }
 
 void
-load_opts_file()
+load_opts_file(bool include_save_path)
 {
     FILE *fp;
-    char line[MAXSTR], *end;
+    char line[2 * MAXSTR], *end, *value;
 
     if ((fp = fopen(opts_file(), "r")) == NULL)
 	return;
@@ -214,8 +214,27 @@ load_opts_file()
     {
 	for (end = line + strlen(line); end > line && (end[-1] == '\n' || end[-1] == '\r'); )
 	    *--end = '\0';
-	if (strncmp(line, "macro=", 6) == 0)
-	    strucpy(macro, line + 6, (int) strlen(line + 6));
+	value = strchr(line, '=');
+	if (value == NULL)
+	    continue;
+	*value++ = '\0';
+	for (OPTION *op = optlist; op < optlist + NUM_OPTS; ++op)
+	{
+	    if (strcmp(line, op->o_name) != 0)
+		continue;
+	    if (op->o_putfunc == put_str && strlen(value) < MAXSTR &&
+		(op->o_opt != file_name || (include_save_path && *value)) &&
+		(op->o_opt != whoami || *value))
+		strcpy(op->o_opt, value);
+	    else if (op->o_putfunc == put_bool &&
+		     (strcmp(value, "1") == 0 || strcmp(value, "0") == 0))
+		*(bool *)op->o_opt = *value == '1';
+	    else if (op->o_putfunc == put_inv_t)
+		for (int i = 0; i <= INV_CLEAR; ++i)
+		    if (strcmp(value, inv_t_name[i]) == 0)
+			inv_type = i;
+	    break;
+	}
     }
     fclose(fp);
 }
@@ -227,7 +246,16 @@ save_opts_file()
 
     if ((fp = fopen(opts_file(), "w")) == NULL)
 	return;
-    fprintf(fp, "# Rogue options kept between games\nmacro=%s\n", macro);
+    fprintf(fp, "# Rogue options kept between games\n");
+    for (OPTION *op = optlist; op < optlist + NUM_OPTS; ++op)
+    {
+	if (op->o_putfunc == put_str)
+	    fprintf(fp, "%s=%s\n", op->o_name, (char *)op->o_opt);
+	else if (op->o_putfunc == put_bool)
+	    fprintf(fp, "%s=%d\n", op->o_name, *(bool *)op->o_opt != 0);
+	else if (op->o_putfunc == put_inv_t)
+	    fprintf(fp, "%s=%s\n", op->o_name, inv_t_name[inv_type]);
+    }
     fclose(fp);
 }
 
@@ -321,12 +349,19 @@ sound_settings_file()
 void
 put_slider(void *vp)
 {
-    int value = slider_get(*(int *) vp), i;
-
+    int value = slider_get(*(int *) vp);
+#ifdef OPT_MOUSE
+    int row, col;
+    getyx(hw, row, col);
+    rogue_volume_slider(*(int *)vp, row, col + 1, SLIDER_STEPS, value);
+    wprintw(hw, "%*s %3d%%", SLIDER_STEPS + 2, "", value);
+#else
+    int i;
     waddch(hw, '[');
     for (i = 0; i < SLIDER_STEPS; i++)
 	waddch(hw, i < (value * SLIDER_STEPS + 50) / 100 ? '#' : '-');
     wprintw(hw, "] %3d%%", value);
+#endif
 }
 
 /* set a slider, clamped, letting them hear the new effects level */
@@ -438,7 +473,7 @@ static char
 option_mouse()
 {
     OPTION *hit = NULL;
-    int row, col, down, wheel, oy, ox, bar, hover = -1, id, click, release, index;
+    int row, col, down, wheel, oy, ox, hover = -1, id, click, release, index;
     char key = 0;
 
     getyx(hw, oy, ox);
@@ -455,15 +490,11 @@ option_mouse()
     if (hit != NULL && hit->o_putfunc == put_slider)
     {
 	id = *(int *) hit->o_opt;
-	bar = slider_bar_col(hit);
-	/* '[' means 0%; each of the 20 bar cells is another 5% */
-	if (col >= bar - 1 && col <= bar + SLIDER_STEPS)
-	    hover = col < bar ? 0 :
-		    col >= bar + SLIDER_STEPS ? 100 : (col - bar + 1) * 100 / SLIDER_STEPS;
+	hover = rogue_volume_at_pointer(id);
 	if (down && hover >= 0)
 	    slider_change(id, hover);
 	if (wheel != 0)
-	    slider_change(id, slider_get(id) + wheel * 5);
+	    slider_change(id, slider_get(id) + wheel);
     }
     else if (hit != NULL && click && hit->o_putfunc == put_bool)
     {
@@ -666,9 +697,9 @@ get_slider(void *vp, WINDOW *win)
 	switch (opt_readchar())
 	{
 	    case 'h': case '<': case ',':
-		step = -5;
+		step = -1;
 	    when 'l': case '>': case '.':
-		step = 5;
+		step = 1;
 	    when 'H':
 		step = -20;
 	    when 'L':

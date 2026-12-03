@@ -299,7 +299,7 @@ eat()
     SOUND(SND_EAT);
     if (food_left < 0)
 	food_left = 0;
-    if ((food_left += HUNGERTIME - 200 + rnd(400)) > STOMACHSIZE)
+    if ((food_left += MEAL_MIN + rnd(MEAL_OUTCOMES)) > STOMACHSIZE)
 	food_left = STOMACHSIZE;
     hungry_state = 0;
     if (obj == cur_weapon)

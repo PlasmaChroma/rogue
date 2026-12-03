@@ -36,6 +36,8 @@ void rogue_set_text_mouse(int enabled);
 void rogue_text_mouse(int *row, int *col, int *down, int *wheel);
 /* subtle background band behind text cells col0..col1 of row (-1 = none) */
 void rogue_text_highlight(int row, int col0, int col1);
+void rogue_volume_slider(int id, int row, int col, int cells, int value);
+int rogue_volume_at_pointer(int id);
 /* Windows "Save As" dialog; 1 and path set if the player chose a file */
 int rogue_choose_save_file(char *path, int size);
 #else

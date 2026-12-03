@@ -47,15 +47,29 @@ main(int argc, char **argv, char **envp)
      * get home and options from environment
      */
 
-    strncpy(home, md_gethomedir(), MAXSTR);
+    char *documents = md_gethomedir();
+#ifdef ROGUE_WIN_SCREEN
+    if (!md_prepare_game_folder(documents, home, MAXSTR)) {
+        rogue_console_prompt("Could not create or migrate the Rogue folder in Documents. Check folder permissions and retry.");
+        return 1;
+    }
+#else
+    strncpy(home, documents, MAXSTR);
+#endif
 
     strcpy(file_name, home);
     strcat(file_name, "rogue.save");
 
-    load_opts_file();		/* saved options; ROGUEOPTS wins */
+    load_opts_file(TRUE);	/* saved options; ROGUEOPTS wins */
+#ifdef ROGUE_WIN_SCREEN
+    char old_default[MAXSTR];
+    snprintf(old_default, sizeof old_default, "%srogue.save", documents);
+    if (_stricmp(file_name, old_default) == 0)
+        snprintf(file_name, MAXSTR, "%srogue.save", home);
+#endif
     if ((env = getenv("ROGUEOPTS")) != NULL)
 	parse_opts(env);
-    if (env == NULL || whoami[0] == '\0')
+    if (whoami[0] == '\0')
         strucpy(whoami, md_getusername(), (int) strlen(md_getusername()));
     lowtime = (int) time(NULL);
 #ifdef MASTER
@@ -288,6 +302,9 @@ playit()
     /*
      * parse environment declaration of options
      */
+    /* Restore preferences after terminal defaults or loading an older save.
+     * Keep the active save path chosen at startup. */
+    load_opts_file(FALSE);
     if ((opts = getenv("ROGUEOPTS")) != NULL)
 	parse_opts(opts);
 

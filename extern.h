@@ -142,7 +142,7 @@ void	nohaste();
 void	playit();
 void    playltchars(void);
 void	print_disc(char);
-void	load_opts_file(void);
+void	load_opts_file(bool include_save_path);
 void	save_opts_file(void);
 void    quit(int);
 void    resetltchars(void);
@@ -172,6 +172,9 @@ char	*md_crypt(char *key, char *salt);
 int	md_dsuspchar();
 int	md_erasechar();
 char	*md_gethomedir();
+#ifdef ROGUE_WIN_SCREEN
+int md_prepare_game_folder(const char *documents, char *folder, size_t capacity);
+#endif
 char	*md_getusername();
 int	md_getuid();
 char	*md_getpass(char *prompt);
