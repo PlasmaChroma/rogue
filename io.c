@@ -195,6 +195,25 @@ step_ok(int ch)
 }
 
 /*
+ * The x key's macro: once started, readchar() hands out its characters
+ * as if they had been typed, then goes back to the keyboard.
+ */
+static char *macro_next;
+
+void
+macro_start()
+{
+    macro_next = macro;
+}
+
+/* still typing the macro? (so an 'x' inside it doesn't restart it) */
+bool
+macro_busy()
+{
+    return macro_next != NULL && *macro_next != '\0';
+}
+
+/*
  * readchar:
  *	Reads and returns a character, checking for gross input errors
  */
@@ -203,6 +222,12 @@ readchar()
 {
     char ch;
 
+    if (macro_next != NULL)
+    {
+	if (*macro_next != '\0')
+	    return *macro_next++;
+	macro_next = NULL;
+    }
     ch = (char) md_readchar();
 
     if (ch == 3)

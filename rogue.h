@@ -482,7 +482,7 @@ extern bool	after, again, allscore, amulet, door_stop, fight_flush,
 		seenstairs, stat_msg, terse, to_death, tombstone;
 
 extern char	dir_ch, file_name[], home[], huh[], *inv_t_name[],
-		l_last_comm, l_last_dir, last_comm, last_dir, *Numname,
+		l_last_comm, l_last_dir, last_comm, last_dir, macro[], *Numname,
 		outbuf[], *p_colors[], *r_stones[], *release, runch,
 		*s_names[], take, *tr_name[], *ws_made[], *ws_type[];
 
@@ -724,6 +724,8 @@ char	be_trapped(coord *tc);
 char	floor_ch();
 char	pack_char();
 char	readchar();
+void	macro_start(void);
+bool	macro_busy(void);
 char	rnd_thing();
 
 char	*charge_str(THING *obj);

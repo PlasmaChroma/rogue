@@ -96,6 +96,8 @@ OPTION	optlist[] = {
 		 whoami,	put_str,	get_str		},
     {"fruit",	 "Fruit",
 		 fruit,		put_str,	get_str		},
+    {"macro",	 "Macro for the x key",
+		 macro,		put_str,	get_str		},
     {"file",	 "Save file",
 		 file_name,	put_str,	get_str		},
 #ifdef ROGUE_SOUND

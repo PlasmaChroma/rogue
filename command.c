@@ -31,6 +31,7 @@ command()
     char *fp;
     THING *mp;
     static char countch, direction, newcount = FALSE;
+    bool typing;
 
     if (on(player, ISHASTE))
 	ntimes++;
@@ -82,7 +83,13 @@ command()
 #ifdef ROGUE_WIN_SCREEN
 		rogue_set_command_input(TRUE);
 #endif
+		typing = macro_busy();
 		ch = readchar();
+		if (ch == 'x' && !typing && macro[0] != '\0')
+		{
+		    macro_start();		/* x types the macro for you */
+		    ch = readchar();
+		}
 #ifdef ROGUE_WIN_SCREEN
 		rogue_set_command_input(FALSE);
 #endif
