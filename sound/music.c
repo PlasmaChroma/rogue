@@ -2,7 +2,8 @@
  * music.c -- procedural background music; see music.h.
  *
  * A slow composer picks chords (a random walk over a short list per mood)
- * and plays them as a soft detuned pad over a sine bass; above that a
+ * and plays them as a dark, driven pad -- some strummed -- over a low
+ * pedal drone and a sine bass; above that a
  * melody wanders the mode's scale in phrases with rests, landing on chord
  * tones on strong beats.  Singing bowls (Vessel, vessel_bridge.h) are in
  * every mood: a rubbed bowl sings each chord's root, a struck one rings
@@ -178,24 +179,37 @@ degree_note(const mood_info *mi, int deg, int octave)
 }
 
 /* ------------------------------------------------------------------ */
-/* Instrument: pad (and bass)                                          */
+/* Instrument: pad, drone and bass                                     */
 /* ------------------------------------------------------------------ */
 
 /*
- * Each chord note is two detuned triangles through a lowpass whose
- * cutoff breathes on a slow LFO; a bass note is a plain sine.  Notes
- * swell in and, once released, fade out under the next chord.
+ * A note's kind says which:
+ *   PAD_CHORD  a chord note: two detuned saws, driven into a soft
+ *              saturation for grit, through a resonant lowpass that
+ *              breathes on a slow LFO.  It comes in after `delay`
+ *              seconds over `decay` seconds, so a chord can be strummed.
+ *   PAD_BASS   a plain sine.
+ *   PAD_DRONE  the mood's pedal: the same saws, darker and with more
+ *              drive and resonance, under a filter that sweeps very
+ *              slowly on its own.  Playing the drone again at the pitch
+ *              it already holds keeps it going, so it carries straight
+ *              through chord changes.
+ * Notes swell in and, once released, fade out under the next chord.
  */
 
-#define PAD_SLOTS 10            /* two chords' worth (up to 4 + bass) while crossfading */
+enum { PAD_CHORD, PAD_BASS, PAD_DRONE };
+
+#define PAD_SLOTS 14            /* two chords (4 + bass) and two drones while crossfading */
 
 typedef struct {
-    float freq, ph1, ph2, env, target, lp_l, lp_r, level;
-    int   bass;
+    float freq, ph1, ph2, env, target, level, rise;
+    float s1l, s2l, s1r, s2r;   /* filter state */
+    long  wait;                 /* frames until it comes in */
+    int   kind;
 } pad_slot;
 
 static pad_slot pads[PAD_SLOTS];
-static float    pad_lfo, pad_cut = 1000;
+static float    pad_lfo, drone_lfo, pad_cut = 1000;
 
 static void
 pad_reset(void)
@@ -207,7 +221,15 @@ static void
 pad_play(const music_note *n)
 {
     int i, pick = -1;
+    float attack = n->decay > 0 ? n->decay : 1.2f;
 
+    if (n->kind == PAD_DRONE)           /* already holding this pedal? keep it */
+        for (i = 0; i < PAD_SLOTS; i++)
+            if (pads[i].kind == PAD_DRONE && pads[i].env > 1e-4f
+                && fabsf(pads[i].freq - n->freq) < 0.01f) {
+                pads[i].target = 1;
+                return;
+            }
     for (i = 0; i < PAD_SLOTS; i++)
         if (pads[i].env < 1e-4f && pads[i].target == 0) {
             pick = i;
@@ -223,11 +245,13 @@ pad_play(const music_note *n)
         if (pick < 0)
             return;
     }
+    memset(&pads[pick], 0, sizeof pads[pick]);
     pads[pick].freq = n->freq;
     pads[pick].level = n->amp;
     pads[pick].target = 1;
-    pads[pick].env = 0;
-    pads[pick].bass = n->kind == 1;
+    pads[pick].kind = n->kind;
+    pads[pick].rise = 3.0f / (RATE * attack);
+    pads[pick].wait = (long)(n->delay * RATE);
     pads[pick].ph1 = frand();
     pads[pick].ph2 = frand();
 }
@@ -248,26 +272,91 @@ pad_control(int ctl, float value)
         pad_cut = value;
 }
 
+/* the step of a band-limited saw at a wrap (polyBLEP) */
+static float
+blep(float t, float dt)
+{
+    if (t < dt) {
+        t /= dt;
+        return t + t - t * t - 1;
+    }
+    if (t > 1 - dt) {
+        t = (t - 1) / dt;
+        return t * t + t + t + 1;
+    }
+    return 0;
+}
+
+/* soft saturation, tanh-like and cheap */
+static float
+grit(float x)
+{
+    if (x > 3)
+        return 1;
+    if (x < -3)
+        return -1;
+    return x * (27 + x * x) / (27 + 9 * x * x);
+}
+
+/* resonant 2-pole lowpass (trapezoidal state variable), coefficients */
+typedef struct { float a1, a2, a3, k; } svf_coef;
+
+static svf_coef
+svf_set(float hz, float q)
+{
+    svf_coef c;
+    float g = (float)tan(PI_F * (hz < RATE * 0.45f ? hz : RATE * 0.45f) / RATE);
+
+    c.k = 1 / q;
+    c.a1 = 1 / (1 + g * (g + c.k));
+    c.a2 = g * c.a1;
+    c.a3 = g * c.a2;
+    return c;
+}
+
+static float
+svf_lp(const svf_coef *c, float *s1, float *s2, float x)
+{
+    float v3 = x - *s2;
+    float v1 = c->a1 * *s1 + c->a2 * v3;
+    float v2 = *s2 + c->a2 * *s1 + c->a3 * v3;
+
+    *s1 = 2 * v1 - *s1 + 1e-20f;
+    *s2 = 2 * v2 - *s2 + 1e-20f;
+    return v2;
+}
+
 static void
 pad_render(float *out, float *wet, int frames)
 {
-    float cut = 1 - (float)exp(-2 * PI_F * pad_cut / RATE);
-    float env_rate = 3.0f / (RATE * 1.2f);     /* swell, ~1.2 s */
+    svf_coef chord, drone;
     int i, k;
 
     for (i = 0; i < frames; i++) {
-        float dl = 0, dr = 0, c;
+        float dl = 0, dr = 0, dwet = 0;
+
         pad_lfo += 0.07f / RATE;
         if (pad_lfo >= 1)
             pad_lfo -= 1;
-        c = cut * (0.8f + 0.2f * (float)sin(2 * PI_F * pad_lfo));
+        drone_lfo += 0.023f / RATE;
+        if (drone_lfo >= 1)
+            drone_lfo -= 1;
+        if ((i & 15) == 0) {                    /* filters move slowly */
+            chord = svf_set(pad_cut * 0.75f * (0.8f + 0.2f * (float)sin(2 * PI_F * pad_lfo)), 1.1f);
+            drone = svf_set(pad_cut * 0.45f * (0.6f + 0.4f * (float)sin(2 * PI_F * drone_lfo)), 1.8f);
+        }
         for (k = 0; k < PAD_SLOTS; k++) {
             pad_slot *p = &pads[k];
-            float a, b;
+            const svf_coef *c;
+            float a, b, dt, drive, l, r;
             if (p->env < 1e-5f && p->target == 0)
                 continue;
-            p->env += (p->target - p->env) * env_rate;
-            if (p->bass) {
+            if (p->wait > 0) {
+                p->wait--;
+                continue;
+            }
+            p->env += (p->target - p->env) * (p->target > p->env ? p->rise : 3.0f / (RATE * 1.2f));
+            if (p->kind == PAD_BASS) {
                 p->ph1 += p->freq / RATE;
                 if (p->ph1 >= 1)
                     p->ph1 -= 1;
@@ -276,22 +365,33 @@ pad_render(float *out, float *wet, int frames)
                 dr += a;
                 continue;
             }
-            p->ph1 += p->freq * 1.003f / RATE;
-            p->ph2 += p->freq * 0.997f / RATE;
+            dt = p->freq / RATE;
+            p->ph1 += dt * 1.004f;
+            p->ph2 += dt * 0.996f;
             if (p->ph1 >= 1)
                 p->ph1 -= 1;
             if (p->ph2 >= 1)
                 p->ph2 -= 1;
-            a = p->ph1 < 0.5f ? 4 * p->ph1 - 1 : 3 - 4 * p->ph1;
-            b = p->ph2 < 0.5f ? 4 * p->ph2 - 1 : 3 - 4 * p->ph2;
-            p->lp_l += c * ((0.7f * a + 0.3f * b) - p->lp_l) + 1e-20f;
-            p->lp_r += c * ((0.3f * a + 0.7f * b) - p->lp_r) + 1e-20f;
-            dl += p->lp_l * p->env * p->level;
-            dr += p->lp_r * p->env * p->level;
+            a = 2 * p->ph1 - 1 - blep(p->ph1, dt * 1.004f);
+            b = 2 * p->ph2 - 1 - blep(p->ph2, dt * 0.996f);
+            if (p->kind == PAD_DRONE) {
+                c = &drone;
+                drive = 2.6f;
+            } else {
+                c = &chord;
+                drive = 1.8f;
+            }
+            l = grit(drive * (0.7f * a + 0.3f * b)) * 0.6f;
+            r = grit(drive * (0.3f * a + 0.7f * b)) * 0.6f;
+            l = svf_lp(c, &p->s1l, &p->s2l, l) * p->env * p->level;
+            r = svf_lp(c, &p->s1r, &p->s2r, r) * p->env * p->level;
+            dl += l;
+            dr += r;
+            dwet += (l + r) * (p->kind == PAD_DRONE ? 0.12f : 0.2f);
         }
         out[i * 2] += dl;
         out[i * 2 + 1] += dr;
-        wet[i] += (dl + dr) * 0.3f;
+        wet[i] += dwet;
     }
 }
 
@@ -829,14 +929,17 @@ strike(const mood_info *mi, int kind, float freq, float amp, float hard, float d
 
 /* hold a chord note (or the bass) on the mood's harmony instrument */
 static void
-pad_note(const mood_info *mi, float freq, float level, int bass)
+pad_note(const mood_info *mi, float freq, float level, int kind, float delay,
+         float attack)
 {
     music_note n;
 
     memset(&n, 0, sizeof n);
     n.freq = freq;
     n.amp = level;
-    n.kind = bass;
+    n.kind = kind;
+    n.delay = delay;
+    n.decay = attack;
     mi->harmony->play(&n);
 }
 
@@ -892,6 +995,8 @@ static echo_note echoes[8];
 
 /* chance of adding the 7th to a chord, per mood */
 static const float seventh_prob[4] = { 0.25f, 0.35f, 0.25f, 0.10f };
+static const float strum_prob[4]   = { 0.45f, 0.40f, 0.35f, 0.30f };
+#define DRONE_PEDAL 0.9f            /* the pedal's level, of the pad's */
 
 static void
 new_chord(const mood_info *mi, int force_tonic)
@@ -908,9 +1013,27 @@ new_chord(const mood_info *mi, int force_tonic)
     mi->harmony->release();
     notes = frand() < seventh_prob[mi - moods] ? 4 : 3;
     level = notes == 4 ? mi->pad_level * 0.8f : mi->pad_level;
-    for (k = 0; k < notes; k++)
-        pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, 0);
-    pad_note(mi, midi_hz(degree_note(mi, deg, 0)), mi->bass_level, 1);
+    /*
+     * Some chords are strummed: the notes roll in one after another, up
+     * or down, each quick to speak.  The rest swell in, but every note on
+     * a swell of its own length, so they never move as one block.
+     */
+    if (frand() < strum_prob[mi - moods]) {
+        float gap = 0.06f + 0.08f * frand();    /* s between strings */
+        int down = xrand() & 1;
+        for (k = 0; k < notes; k++)
+            pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, PAD_CHORD,
+                     gap * (down ? notes - 1 - k : k) * (0.8f + 0.4f * frand()),
+                     0.12f + 0.15f * frand());
+    } else
+        for (k = 0; k < notes; k++)
+            pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, PAD_CHORD,
+                     0.15f * frand(), 0.9f + 0.9f * frand());
+    pad_note(mi, midi_hz(degree_note(mi, deg, 0)), mi->bass_level, PAD_BASS, 0, 1.2f);
+    /* the pedal: the mood's root and its fifth, low, held through every chord */
+    pad_note(mi, midi_hz(mi->root), mi->pad_level * DRONE_PEDAL, PAD_DRONE, 0, 3.0f);
+    pad_note(mi, midi_hz(mi->root) * 1.4983f, mi->pad_level * DRONE_PEDAL * 0.6f,
+             PAD_DRONE, 0, 3.0f);
     if (mi->drone != NULL) {            /* a bowl sings the root */
         music_note n;
         memset(&n, 0, sizeof n);

@@ -307,8 +307,18 @@ The **Music depth** option holds one of these moods on every level instead
 (see In-game settings).
 
 Chords change every 2 or 4 bars by a random walk over each mood's short list,
-sometimes with the 7th added. They play as a soft detuned triangle pad
-(lowpassed, with a slow drift) over a sine bass.
+sometimes with the 7th added. They play on a dark, gritty pad: each note is
+two detuned band-limited saws, driven into a soft saturation, through a
+resonant lowpass that breathes on a slow LFO. Some chords are **strummed**
+(45% near the surface, down to 30% in the depths): the notes roll in up or
+down, 60–140 ms apart, each quick to speak. The rest swell in, but every
+note on a swell of its own length, so they never move as one block.
+
+Under the chords a **pedal drone** holds the mood's root and its fifth, low,
+through every chord change: the same saws with more drive and resonance,
+under a filter that sweeps on its own over about 45 seconds. A sine bass
+follows each chord's root. The pad, drone and bass cost about 0.85% of one
+core.
 
 The melody is built from **motifs**: short figures, each a rhythm and a
 contour. Each depth gets three, made up when the game starts, so a depth
