@@ -690,10 +690,27 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
     snprintf(details, sizeof(details), "Gold          %d", status.gold);
     sidebar_text(dc, line, baseline, foreground, details);
     OffsetRect(&line, 0, height);
-    snprintf(details, sizeof(details), "Food %d (%s)", status.food, hunger[hunger_state]);
-    COLORREF food_color = hunger_state >= 2 ? RGB(255, 151, 137) :
-        hunger_state == 1 ? highlight : foreground;
-    sidebar_text(dc, line, baseline, food_color, details);
+    {
+        // Food as a bar out of the stomach's capacity (STOMACHSIZE in rogue.h),
+        // with a tick where "Hungry" starts (MORETIME * 2).
+        enum { FOOD_MAX = 2000, FOOD_HUNGRY = 300 };
+        WCHAR food_label[40];
+        RECT bar = {line.left, line.top + 1, line.right, line.bottom - 1};
+        if (hunger_state == 0)
+            swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
+                     L"Food %d/%d", status.food, FOOD_MAX);
+        else
+            swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
+                     L"Food %d - %S", status.food, hunger[hunger_state]);
+        draw_meter(dc, bar, line.top + baseline, (double)status.food / FOOD_MAX,
+                   hunger_state >= 2 ? RGB(142, 51, 48) :
+                   hunger_state == 1 ? RGB(150, 106, 32) : RGB(88, 112, 44), food_label);
+        RECT tick = bar;
+        tick.left += (bar.right - bar.left) * FOOD_HUNGRY / FOOD_MAX;
+        tick.right = tick.left + 1;
+        SetBkColor(dc, RGB(120, 130, 120));
+        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &tick, NULL, 0, NULL);
+    }
 
     OffsetRect(&line, 0, 2 * height);
     int end = sidebar_offset + visible_rows;
