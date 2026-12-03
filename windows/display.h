@@ -2,6 +2,7 @@
 #define ROGUE_WINDOWS_DISPLAY_H
 
 #include "curses.h"
+#include <stdint.h>
 
 enum { display_pack_capacity = 23 };
 enum display_equipment { PACK_ITEM, PACK_WEAPON, PACK_ARMOR, PACK_LEFT_RING, PACK_RIGHT_RING };
@@ -21,10 +22,17 @@ struct display_item {
 
 struct display_sightings {
     unsigned short glyphs[128];
+    const char *descriptions[128];
     int kinds;
 };
 
 struct display_status {
+    int actor_count;
+    struct display_actor {
+        uintptr_t id;
+        int row, col;
+        chtype under;
+    } actors[64];
     int dungeon_level, gold, armor, food, hunger;
     unsigned int strength, max_strength;
     int hp, hp_limit;

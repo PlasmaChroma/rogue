@@ -3,9 +3,7 @@
 #include <windowsx.h>
 
 #include "display.h"
-#include "item_icons.h"
-#include "../console.h"
-#include "../food.h"
+#include "render_internal.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -13,21 +11,15 @@
 #include <string.h>
 #include <wchar.h>
 
+static struct render_view view = {.player_row = -1, .player_col = -1, .confirm_item = -1};
+const struct render_view *const current_view = &view;
 static HWND window;
 static const WCHAR window_class[] = L"RogueCellDisplay";
 static const WCHAR instance_mutex[] = L"Local\\Rogue.RogueCellDisplay.Instance";
-static const chtype *frame;
-static const char *(*describe_tile)(int ch);
-static int rows, cols;
-static POINT mouse;
-static int tracking_mouse;
 static int cursor_row, cursor_col, cursor_visible;
-static int player_row = -1, player_col = -1;
-static struct display_status status;
-static int status_visible;
-enum { sidebar_columns = 30, inventory_start_row = 10 };
-static int sidebar_offset, sidebar_wheel;
-static int command_input, direction_input, confirm_item = -1;
+
+static int sidebar_wheel;
+static int direction_input;
 static char clicked_item, clicked_hand, clicked_direction;
 /* text-screen mouse (see rogue_set_text_mouse in console.h) */
 static int text_mouse, text_row = -1, text_col = -1, text_down, text_wheel, text_wheel_acc;
@@ -50,44 +42,8 @@ int rogue_volume_at_pointer(int id)
     return (offset * 100 + span / 2) / span;
 }
 
-static const struct {
-    char command;
-    const char *verb;
-    int confirm;
-} item_actions[] = {
-    [ITEM_EAT] = {'e', "Eat", 1},
-    [ITEM_DRINK] = {'q', "Drink", 1},
-    [ITEM_READ] = {'r', "Read", 1},
-    [ITEM_WIELD] = {'w', "Wield", 0},
-    [ITEM_WEAR] = {'W', "Wear", 0},
-    [ITEM_REMOVE_ARMOR] = {'T', "Remove armor", 1},
-    [ITEM_PUT_ON] = {'P', "Put on ring", 0},
-    [ITEM_REMOVE_RING] = {'R', "Remove ring", 1},
-    [ITEM_THROW] = {'t', "Throw", 1},
-    [ITEM_ZAP] = {'z', "Zap", 1}
-};
-enum { animation_timer = 1, animation_frame_ms = 33 };
+enum { animation_timer = 1, animation_frame_ms = 16 };
 static int animation_timer_running;
-enum { combat_capacity = 24, combat_lifetime_ms = 850 };
-static struct combat_popup {
-    ULONGLONG started;
-    int row, col, incoming;
-    enum combat_feedback result;
-} combat_popups[combat_capacity];
-static size_t combat_next, combat_count;
-enum { shot_capacity = 4, shot_point_limit = 128 };
-struct shot_point {
-    double row, col;
-    int visible;
-};
-static struct shot_path {
-    struct shot_point points[shot_point_limit];
-    size_t count;
-    WCHAR glyph;
-    ULONGLONG started;
-    int duration;
-} recorded_shot, shots[shot_capacity];
-static size_t shot_next;
 static int pending_key = ERR;
 static int text_input;
 static const char *(*close_handler)(void);
@@ -104,15 +60,12 @@ static size_t system_length = sizeof("[SYSTEM] ") - 1;
 static const char history_title[] =
     " Message history   |   Up/Down, PgUp/PgDn to scroll   |   ` or Esc to return";
 
-static const COLORREF background = RGB(18, 24, 25);
-static const COLORREF sidebar_background = RGB(24, 32, 32);
-static const COLORREF foreground = RGB(212, 227, 210);
-static const COLORREF highlight = RGB(237, 188, 104);
-static const COLORREF swap_highlight = RGB(242, 230, 174);
-static const COLORREF wielded_highlight = RGB(255, 216, 96);
-static const COLORREF enemy_color = RGB(232, 151, 149);
+const COLORREF background = RGB(18, 24, 25);
+const COLORREF foreground = RGB(212, 227, 210);
+const COLORREF highlight = RGB(237, 188, 104);
+const COLORREF enemy_color = RGB(232, 151, 149);
 
-static COLORREF item_color(int glyph, COLORREF fallback)
+COLORREF item_color(int glyph, COLORREF fallback)
 {
     switch (glyph) {
     case ':': return RGB(181, 231, 159); // Food
@@ -198,7 +151,7 @@ void rogue_record_message(const char *message)
 
 static int history_last_page(void)
 {
-    int first = history_count - (rows - 1);
+    int first = history_count - (view.rows - 1);
     return first > 0 ? first : 0;
 }
 
@@ -225,34 +178,22 @@ static chtype console_cell(int row, int col)
     return line && col < console_width && line[col] ? (unsigned char)line[col] : ' ';
 }
 
-static int player_cell_visible(void)
+int player_cell_visible(void)
 {
-    return !console_visible && player_row >= 0 && player_row < rows &&
-        player_col >= 0 && player_col < cols &&
-        (frame[player_row * cols + player_col] & A_CHARTEXT) == '@';
+    return !console_visible && view.player_row >= 0 && view.player_row < view.rows &&
+        view.player_col >= 0 && view.player_col < view.cols &&
+        (view.frame[view.player_row * view.cols + view.player_col] & A_CHARTEXT) == '@';
 }
 
-static int is_map_visible(void)
+int is_map_visible(void)
 {
-    return !console_visible && status_visible;
-}
-
-static int shot_active(const struct shot_path *shot, ULONGLONG now)
-{
-    return shot->count > 1 && now - shot->started < (ULONGLONG)shot->duration;
+    return !console_visible && view.status_visible;
 }
 
 static void update_animation_timer(HWND hwnd)
 {
     ULONGLONG now = GetTickCount64();
-    size_t last = (combat_next + combat_capacity - 1) % combat_capacity;
-    int combat_active = is_map_visible() && combat_count > 0 &&
-        now < combat_popups[last].started + combat_lifetime_ms;
-    int shots_active = 0;
-    if (is_map_visible())
-        for (size_t i = 0; i < shot_capacity; ++i)
-            shots_active |= shot_active(&shots[i], now);
-    int animate = !IsIconic(hwnd) && (player_cell_visible() || combat_active || shots_active);
+    int animate = !IsIconic(hwnd) && (player_cell_visible() || effects_active(now));
     if (animate && !animation_timer_running)
         animation_timer_running = SetTimer(hwnd, animation_timer, animation_frame_ms, NULL) != 0;
     else if (!animate && animation_timer_running) {
@@ -261,81 +202,20 @@ static void update_animation_timer(HWND hwnd)
     }
 }
 
-void rogue_show_combat(int row, int col, enum combat_feedback result, int incoming)
+void animation_changed(void)
 {
-    ULONGLONG now = GetTickCount64();
-    ULONGLONG start = now;
-    for (size_t i = 0; i < shot_capacity; ++i) {
-        const struct shot_path *shot = &shots[i];
-        if (!shot_active(shot, now))
-            continue;
-        const struct shot_point *end = &shot->points[shot->count - 1];
-        if (end->visible && end->row == row && end->col == col &&
-            start < shot->started + shot->duration)
-            start = shot->started + shot->duration;
-    }
-    combat_popups[combat_next] = (struct combat_popup) {
-        start, row, col, incoming, result
-    };
-    combat_next = (combat_next + 1) % combat_capacity;
-    if (combat_count < combat_capacity)
-        ++combat_count;
-    if (window)
-        update_animation_timer(window);
-}
-
-void rogue_clear_combat(void)
-{
-    combat_next = combat_count = 0;
-}
-
-void rogue_begin_shot(int glyph)
-{
-    recorded_shot.count = 0;
-    recorded_shot.glyph = (WCHAR)glyph;
-}
-
-void rogue_shot_point(double row, double col, int visible)
-{
-    if (recorded_shot.count < shot_point_limit)
-        recorded_shot.points[recorded_shot.count++] = (struct shot_point){row, col, visible};
-}
-
-void rogue_end_shot(void)
-{
-    size_t segment = 1;
-    while (segment < recorded_shot.count &&
-           !(recorded_shot.points[segment - 1].visible && recorded_shot.points[segment].visible))
-        ++segment;
-    if (segment >= recorded_shot.count) {
-        recorded_shot.count = 0;
-        return;
-    }
-
-    struct shot_path *shot = &shots[shot_next];
-    *shot = recorded_shot;
-    recorded_shot.count = 0;
-    shot->started = GetTickCount64();
-    int duration = (int)(shot->count - 1) * 30;
-    shot->duration = duration < 80 ? 80 : duration > 360 ? 360 : duration;
-    shot_next = (shot_next + 1) % shot_capacity;
-
     if (window) {
         update_animation_timer(window);
         InvalidateRect(window, NULL, FALSE);
     }
 }
 
-void rogue_clear_shots(void)
-{
-    for (size_t i = 0; i < shot_capacity; ++i)
-        shots[i].count = 0;
-    recorded_shot.count = shot_next = 0;
-}
+static void refresh_hover(HWND hwnd);
 
 static void show_console(HWND hwnd, int visible)
 {
     console_visible = visible;
+    refresh_hover(hwnd);
     update_animation_timer(hwnd);
     InvalidateRect(hwnd, NULL, FALSE);
     UpdateWindow(hwnd);
@@ -348,8 +228,8 @@ static void scroll_history(HWND hwnd, int key)
     switch (key) {
     case KEY_UP:    --top; break;
     case KEY_DOWN:  ++top; break;
-    case KEY_PPAGE: top -= rows - 1; break;
-    case KEY_NPAGE: top += rows - 1; break;
+    case KEY_PPAGE: top -= view.rows - 1; break;
+    case KEY_NPAGE: top += view.rows - 1; break;
     case KEY_HOME:  top = 0; break;
     case KEY_END:   top = last; break;
     default: return;
@@ -364,7 +244,7 @@ static void scroll_history(HWND hwnd, int key)
     }
 }
 
-static void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeon_tile)
+void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeon_tile)
 {
     WCHAR glyph = (WCHAR)(cell & A_CHARTEXT);
     int standout_cell = (cell & A_STANDOUT) != 0;
@@ -387,604 +267,50 @@ static void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeo
                 &bounds, &glyph, 1, NULL);
 }
 
-static void draw_player(HDC dc, RECT bounds, int baseline, chtype cell)
-{
-    WCHAR glyph = (WCHAR)(cell & A_CHARTEXT);
-    int x = bounds.left;
-    int y = bounds.top + baseline;
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(123, 78, 23));
-    for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx)
-            ExtTextOutW(dc, x + dx, y + dy, ETO_CLIPPED, &bounds, &glyph, 1, NULL);
-    SetTextColor(dc, RGB(255, 218, 113));
-    ExtTextOutW(dc, x, y, ETO_CLIPPED, &bounds, &glyph, 1, NULL);
-    SetBkMode(dc, OPAQUE);
-}
-
-static void draw_player_particles(HDC dc, RECT cell, RECT dungeon, ULONGLONG now)
-{
-    // Pixel positions are relative to the cell, so particles scale with the window.
-    static const struct { int across, down, delay; } sparks[] = {
-        { -11,  -9,   0 }, {  8, 11, 120 }, {  2, -15, 240 }, { -11,  4, 360 },
-        {  12,   3, 480 }, { -6, 14, 600 }, {  9, -10, 720 }, {  -3, 15, 840 }
-    };
-    const int lifetime = 960;
-    int width = cell.right - cell.left;
-    int height = cell.bottom - cell.top;
-    int size = 1 + height / 24;
-    int origin_x = cell.left + width / 2;
-    int origin_y = cell.top + height / 2;
-
-    for (size_t i = 0; i < sizeof(sparks) / sizeof(sparks[0]); ++i) {
-        int age = (int)((now + sparks[i].delay) % lifetime);
-        int x = origin_x + width * sparks[i].across * (age + 160) / (8 * lifetime);
-        int y = origin_y + height * sparks[i].down * (age + 160) / (16 * lifetime);
-        int life = lifetime - age;
-        COLORREF color = RGB(18 + 223 * life / lifetime,
-                             24 + 153 * life / lifetime,
-                             25 +  41 * life / lifetime);
-        RECT dot = {x, y, x + size, y + size};
-        RECT clipped;
-        if (IntersectRect(&clipped, &dot, &dungeon)) {
-            SetBkColor(dc, color);
-            ExtTextOutW(dc, x, y, ETO_OPAQUE, &clipped, NULL, 0, NULL);
-        }
-    }
-}
-
-static void draw_meter(HDC dc, RECT bounds, int baseline, double progress,
-                       COLORREF color, const WCHAR *label)
-{
-    SetBkColor(dc, RGB(39, 49, 49));
-    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &bounds, NULL, 0, NULL);
-
-    if (progress > 1.0)
-        progress = 1.0;
-    if (progress > 0.0) {
-        RECT fill = bounds;
-        fill.right = fill.left + (int)((fill.right - fill.left) * progress);
-        SetBkColor(dc, color);
-        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &fill, NULL, 0, NULL);
-    }
-
-    SetTextAlign(dc, TA_CENTER | TA_BASELINE | TA_NOUPDATECP);
-    SetTextColor(dc, RGB(245, 245, 237));
-    ExtTextOutW(dc, (bounds.left + bounds.right) / 2, baseline, ETO_CLIPPED,
-                &bounds, label, (UINT)wcslen(label), NULL);
-    SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
-}
-
-struct grid_layout {
-    int left, top, width, height;
-};
-
-static int sample_shot(const struct shot_path *shot, ULONGLONG now, double *row, double *col)
-{
-    if (!shot_active(shot, now))
-        return 0;
-    double progress = (double)(now - shot->started) * (shot->count - 1) / shot->duration;
-    size_t segment = (size_t)progress;
-    const struct shot_point *from = &shot->points[segment];
-    const struct shot_point *to = from + 1;
-    if (!from->visible || !to->visible)
-        return 0;
-    double fraction = progress - segment;
-    *row = from->row + (to->row - from->row) * fraction;
-    *col = from->col + (to->col - from->col) * fraction;
-    return 1;
-}
-
-static void draw_shots(HDC dc, struct grid_layout grid, int baseline)
-{
-    ULONGLONG now = GetTickCount64();
-    RECT dungeon = {grid.left, grid.top + grid.height,
-                    grid.left + cols * grid.width, grid.top + (rows - 1) * grid.height};
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(250, 216, 140));
-    for (size_t i = 0; i < shot_capacity; ++i) {
-        double row, col;
-        if (!sample_shot(&shots[i], now, &row, &col))
-            continue;
-        int x = grid.left + (int)(col * grid.width + 0.5);
-        int y = grid.top + (int)(row * grid.height + 0.5) + baseline;
-        ExtTextOutW(dc, x, y, ETO_CLIPPED, &dungeon, &shots[i].glyph, 1, NULL);
-    }
-    SetBkMode(dc, OPAQUE);
-}
-
-static RECT sidebar_bounds(struct grid_layout grid)
-{
-    return (RECT){grid.left - sidebar_columns * grid.width, grid.top,
-                  grid.left - grid.width, grid.top + (rows + 1) * grid.height};
-}
-
-static int sidebar_row_height(int cell_height)
-{
-    return cell_height > 1 ? cell_height * 5 / 6 : 1;
-}
-
-static int sidebar_visible_rows(int cell_height)
-{
-    return (rows + 1) * cell_height / sidebar_row_height(cell_height) -
-        inventory_start_row - 1;
-}
-
-static void scroll_sidebar(int amount, int visible_rows)
-{
-    int sightings = status.enemies.kinds + status.floor_items.kinds;
-    int last = status.item_count + (sightings ? sightings + 2 : 0) - visible_rows;
-    sidebar_offset += amount;
-    if (sidebar_offset > last)
-        sidebar_offset = last;
-    if (sidebar_offset < 0)
-        sidebar_offset = 0;
-}
-
-static void sidebar_text(HDC dc, RECT line, int baseline, COLORREF color, const char *text)
-{
-    SetTextColor(dc, color);
-    ExtTextOutA(dc, line.left, line.top + baseline, ETO_CLIPPED,
-                &line, text, (UINT)strlen(text), NULL);
-}
-
-static int sidebar_icon_size(RECT row, int column_width)
-{
-    int size = row.bottom - row.top - 2;
-    if (size > 2 * column_width - 2)
-        size = 2 * column_width - 2;
-    if (size > item_icon_pixels)
-        size = item_icon_pixels;
-    return size;
-}
-
-static void draw_item_icon(HDC dc, RECT row, int column_width, char glyph, COLORREF color)
-{
-    int size = sidebar_icon_size(row, column_width);
-    if (size <= 0)
-        return;
-    int left = row.left + (2 * column_width - size) / 2;
-    int top = row.top + (row.bottom - row.top - size) / 2;
-    int r = GetRValue(color), g = GetGValue(color), b = GetBValue(color);
-    COLORREF shades[] = {
-        RGB(2 * r / 5, 2 * g / 5, 2 * b / 5),
-        RGB(2 * r / 3, 2 * g / 3, 2 * b / 3),
-        color,
-        RGB((3 * r + 255) / 4, (3 * g + 255) / 4, (3 * b + 255) / 4),
-        RGB((r + 510) / 3, (g + 510) / 3, (b + 510) / 3)
-    };
-    // Sample each output pixel at its center to keep the indexed colors sharp.
-    int source[item_icon_pixels];
-    for (int i = 0; i < size; ++i)
-        source[i] = (2 * i + 1) * item_icon_pixels / (2 * size);
-
-    for (size_t i = 0; i < sizeof(inventory_icons) / sizeof(inventory_icons[0]); ++i) {
-        if (inventory_icons[i].glyph != glyph)
-            continue;
-        HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
-        COLORREF old_color = GetDCBrushColor(dc);
-        for (int y = 0; y < size; ++y) {
-            const char *pixels = inventory_icons[i].pixels[source[y]];
-            for (int x = 0; x < size;) {
-                char pixel = pixels[source[x]];
-                int end = x + 1;
-                while (end < size && pixels[source[end]] == pixel)
-                    ++end;
-                if (pixel != '.') {
-                    RECT run = {left + x, top + y, left + end, top + y + 1};
-                    SetDCBrushColor(dc, shades[pixel - '1']);
-                    FillRect(dc, &run, brush);
-                }
-                x = end;
-            }
-        }
-        SetDCBrushColor(dc, old_color);
-        return;
-    }
-}
-
-static void draw_armor_badge(HDC dc, RECT row, int column_width, enum armor_comparison comparison)
-{
-    int size = sidebar_icon_size(row, column_width);
-    if (size < 7)
-        return;
-    int right = row.left + (2 * column_width + size) / 2;
-    int top = row.top + (row.bottom - row.top - size) / 2;
-    RECT badge = {right - 7, top, right, top + 7};
-    int upgrade = comparison == ARMOR_UPGRADE;
-    const char *pixels = upgrade ? "..#.." "..#.." "#####" "..#.." "..#.."
-                                 : ".###." "....#" "..##." "....." "..#..";
-    COLORREF previous = SetBkColor(dc, RGB(24, 32, 32));
-    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &badge, NULL, 0, NULL);
-    for (int y = 0; y < 5; ++y)
-        for (int x = 0; x < 5; ++x)
-            if (pixels[y * 5 + x] == '#')
-                SetPixelV(dc, badge.left + 1 + x, top + 1 + y,
-                          upgrade ? RGB(152, 240, 139) : foreground);
-    SetBkColor(dc, previous);
-}
-
-static int inventory_at(struct grid_layout grid, POINT point)
-{
-    if (!command_input || !is_map_visible())
-        return -1;
-    RECT panel = sidebar_bounds(grid);
-    if (!PtInRect(&panel, point))
-        return -1;
-    int row = (point.y - panel.top) / sidebar_row_height(grid.height) - inventory_start_row;
-    if (row < 0 || row >= sidebar_visible_rows(grid.height) ||
-        sidebar_offset + row >= status.item_count)
-        return -1;
-    return sidebar_offset + row;
-}
-
-static RECT action_footer(struct grid_layout grid)
-{
-    RECT footer = sidebar_bounds(grid);
-    footer.top = footer.bottom - sidebar_row_height(grid.height);
-    footer.left += grid.width;
-    footer.right -= grid.width;
-    return footer;
-}
-
-static void draw_item_action(HDC dc, struct grid_layout grid, int baseline, int hovered)
-{
-    if (!command_input)
-        return;
-    RECT footer = action_footer(grid);
-    int item = confirm_item >= 0 ? confirm_item : hovered;
-    if (item < 0 || item >= status.item_count || status.items[item].action == ITEM_NO_ACTION)
-        return;
-
-    char label[32];
-    const char *verb = item_actions[status.items[item].action].verb;
-    if (confirm_item < 0) {
-        snprintf(label, sizeof(label), "Click to %s", verb);
-        sidebar_text(dc, footer, baseline, highlight, label);
-        return;
-    }
-    snprintf(label, sizeof(label), "%s %c)?", verb, status.items[item].slot);
-    sidebar_text(dc, footer, baseline, highlight, label);
-    footer.left = footer.right - 11 * grid.width;
-    sidebar_text(dc, footer, baseline, foreground, "[Y]es");
-    footer.left = footer.right - 5 * grid.width;
-    sidebar_text(dc, footer, baseline, foreground, "[N]o");
-}
-
-static void draw_sightings(HDC dc, RECT *line, int baseline, int height, int end,
-                           int *position, const struct display_sightings *sightings,
-                           COLORREF color, int divider)
-{
-    int row = *position;
-    *position += sightings->kinds;
-    for (int glyph = 0; glyph < 128 && row < end; ++glyph) {
-        int count = sightings->glyphs[glyph];
-        if (!count)
-            continue;
-        if (row++ < sidebar_offset) {
-            divider = 0;
-            continue;
-        }
-        OffsetRect(line, 0, height);
-        if (divider) {
-            RECT rule = *line;
-            rule.bottom = rule.top + 1;
-            SetBkColor(dc, RGB(60, 74, 72));
-            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &rule, NULL, 0, NULL);
-            divider = 0;
-        }
-        char text[96];
-        const char *description = describe_tile ? describe_tile(glyph) : NULL;
-        if (!description)
-            description = "";
-        if (count == 1)
-            snprintf(text, sizeof(text), "%c  %s", glyph, description);
-        else
-            snprintf(text, sizeof(text), "%c  %s x%d", glyph, description, count);
-        sidebar_text(dc, *line, baseline, item_color(glyph, color), text);
-    }
-}
-
-static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
-{
-    static const char *const hunger[] = { "Normal", "Hungry", "Weak", "Faint" };
-    int hunger_state = status.hunger >= 0 && status.hunger < 4 ? status.hunger : 0;
-    WCHAR hp_label[28], xp_label[40];
-    char details[96];
-    swprintf(hp_label, sizeof(hp_label) / sizeof(*hp_label),
-             L"HP %d/%d", status.hp, status.hp_limit);
-    int xp_earned = status.xp - status.xp_floor;
-    int xp_needed = status.xp_next - status.xp_floor;
-    if (xp_needed > 0)
-        swprintf(xp_label, sizeof(xp_label) / sizeof(*xp_label),
-                 L"XP %d/%d", xp_earned, xp_needed);
-    else
-        swprintf(xp_label, sizeof(xp_label) / sizeof(*xp_label),
-                 L"XP %d MAX", status.xp);
-    RECT panel = sidebar_bounds(grid);
-    SetBkColor(dc, sidebar_background);
-    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &panel, NULL, 0, NULL);
-    double hp_fraction = (double)status.hp / status.hp_limit;
-
-    SetBkMode(dc, TRANSPARENT);
-    int height = sidebar_row_height(grid.height);
-    int baseline = (height - font->tmHeight) / 2 + font->tmAscent;
-    int visible_rows = sidebar_visible_rows(grid.height);
-    scroll_sidebar(0, visible_rows);
-    RECT line = {panel.left + grid.width, panel.top, panel.right - grid.width,
-                 panel.top + height};
-    snprintf(details, sizeof(details), "Character [Level %d]", status.level);
-    sidebar_text(dc, line, baseline, highlight, details);
-    RECT hp = {line.left, line.bottom + 1, line.right, line.bottom + height - 1};
-    RECT xp = {hp.left, hp.top + height, hp.right, hp.bottom + height};
-    draw_meter(dc, hp, line.bottom + baseline, hp_fraction,
-               hp_fraction <= 0.25 ? RGB(142, 51, 48) : RGB(32, 105, 72), hp_label);
-    draw_meter(dc, xp, line.bottom + height + baseline,
-               xp_needed > 0 ? (double)xp_earned / xp_needed : 1.0,
-               RGB(40, 95, 129), xp_label);
-
-    {
-        // Food as a bar under XP, out of the stomach's capacity (STOMACHSIZE
-        // in rogue.h), with a tick where "Hungry" starts (MORETIME * 2).
-        WCHAR food_label[40];
-        RECT bar = {xp.left, xp.top + height, xp.right, xp.bottom + height};
-        int marker_height = min(4, max(2, height / 5));
-        bar.bottom -= marker_height;
-        if (hunger_state == 0)
-            swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
-                     L"Food %d/%d", status.food, STOMACHSIZE);
-        else
-            swprintf(food_label, sizeof(food_label) / sizeof(*food_label),
-                     L"Food %d - %S", status.food, hunger[hunger_state]);
-        // green like the food icon, amber when Hungry, red when Weak/Faint
-        draw_meter(dc, bar, line.bottom + 2 * height + baseline - marker_height / 2, (double)status.food / STOMACHSIZE,
-                   hunger_state >= 2 ? RGB(142, 51, 48) :
-                   hunger_state == 1 ? RGB(150, 106, 32) : RGB(104, 140, 80), food_label);
-        RECT tick = bar;
-        tick.left += (bar.right - bar.left) * (2 * MORETIME) / STOMACHSIZE;
-        tick.right = tick.left + 1;
-        SetBkColor(dc, RGB(120, 130, 120));
-        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &tick, NULL, 0, NULL);
-        int center = bar.left + (bar.right - bar.left) * SAFE_MEAL_LEVEL / STOMACHSIZE;
-        HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
-        COLORREF previous = SetDCBrushColor(dc, RGB(176, 245, 151));
-        for (int y = 0; y < marker_height; ++y) {
-            RECT stripe = {center - y, bar.bottom + y, center + y + 1, bar.bottom + y + 1};
-            FillRect(dc, &stripe, brush);
-        }
-        SetDCBrushColor(dc, previous);
-    }
-
-    OffsetRect(&line, 0, 4 * height);
-    snprintf(details, sizeof(details), "Dungeon level %d", status.dungeon_level);
-    sidebar_text(dc, line, baseline, foreground, details);
-    OffsetRect(&line, 0, height);
-    snprintf(details, sizeof(details), "Strength      %u/%u", status.strength, status.max_strength);
-    sidebar_text(dc, line, baseline, foreground, details);
-    OffsetRect(&line, 0, height);
-    snprintf(details, sizeof(details), "Armor class   %d", status.armor);
-    sidebar_text(dc, line, baseline, foreground, details);
-    OffsetRect(&line, 0, height);
-    snprintf(details, sizeof(details), "Gold          %d", status.gold);
-    sidebar_text(dc, line, baseline, foreground, details);
-
-    OffsetRect(&line, 0, 2 * height);
-    int end = sidebar_offset + visible_rows;
-    int pack_end = end < status.item_count ? end : status.item_count;
-    if (sidebar_offset > 0 && sidebar_offset >= status.item_count)
-        details[0] = '\0';
-    else if (status.item_count > visible_rows)
-        snprintf(details, sizeof(details), "Inventory %d-%d of %d",
-                 sidebar_offset + 1, pack_end, status.item_count);
-    else
-        snprintf(details, sizeof(details), "Inventory (%d)", status.item_count);
-    sidebar_text(dc, line, baseline, highlight, details);
-    int hovered = tracking_mouse ? inventory_at(grid, mouse) : -1;
-    for (int i = sidebar_offset; i < pack_end; ++i) {
-        const struct display_item *item = &status.items[i];
-        OffsetRect(&line, 0, height);
-        const char *prefix = item->equipped == PACK_LEFT_RING ? "Left ring: " :
-                             item->equipped == PACK_RIGHT_RING ? "Right ring: " : "";
-        int length = snprintf(details, sizeof(details), "%c) %s%s", item->slot, prefix, item->name);
-        RECT name = line;
-        name.left += 2 * grid.width + grid.width / 2;
-        RECT badge = line;
-        SIZE badge_size;
-        int show_tab = item->slot == status.swap_weapon &&
-            GetTextExtentPoint32A(dc, "[Tab]", 5, &badge_size);
-        if (show_tab) {
-            badge.left = badge.right - badge_size.cx;
-            name.right = badge.left - grid.width;
-        }
-        int text_columns = font->tmAveCharWidth > 0 ?
-            (name.right - name.left) / font->tmAveCharWidth : sidebar_columns - 3;
-        if (text_columns >= 3 && length > text_columns)
-            memcpy(details + text_columns - 3, "...", 4);
-        int active = item->equipped != PACK_ITEM;
-        int focused = i == confirm_item || (i == hovered && item->action != ITEM_NO_ACTION);
-        COLORREF icon_color = item_color(item->glyph, foreground);
-        COLORREF color = item->equipped == PACK_WEAPON ? wielded_highlight :
-            show_tab ? swap_highlight :
-            item_color(item->glyph, active ? highlight : foreground);
-        if (active || focused) {
-            COLORREF fill = focused ? RGB(46, 56, 51) : sidebar_background;
-            if (active) {
-                // Mix in a quarter of the item color to keep the text legible.
-                fill = RGB((3 * GetRValue(fill) + GetRValue(color)) / 4,
-                           (3 * GetGValue(fill) + GetGValue(color)) / 4,
-                           (3 * GetBValue(fill) + GetBValue(color)) / 4);
-            }
-            COLORREF previous = SetBkColor(dc, fill);
-            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &line, NULL, 0, NULL);
-            SetBkColor(dc, previous);
-        }
-        draw_item_icon(dc, line, grid.width, item->glyph, icon_color);
-        if (item->armor_comparison != ARMOR_UNMARKED)
-            draw_armor_badge(dc, line, grid.width, item->armor_comparison);
-        sidebar_text(dc, name, baseline, color, details);
-        if (show_tab)
-            sidebar_text(dc, badge, baseline, swap_highlight, "[Tab]");
-    }
-    if (status.enemies.kinds || status.floor_items.kinds) {
-        int position = status.item_count;
-        if (position >= sidebar_offset && position < end)
-            OffsetRect(&line, 0, height);
-        if (++position >= sidebar_offset && position < end) {
-            OffsetRect(&line, 0, height);
-            sidebar_text(dc, line, baseline, highlight, "Seen");
-        }
-        ++position;
-        draw_sightings(dc, &line, baseline, height, end, &position,
-                       &status.enemies, enemy_color, 0);
-        draw_sightings(dc, &line, baseline, height, end, &position,
-                       &status.floor_items, foreground, status.enemies.kinds != 0);
-    }
-    draw_item_action(dc, grid, baseline, hovered);
-    SetBkMode(dc, OPAQUE);
-}
-
-static COLORREF combat_color(const struct combat_popup *popup, int strength)
-{
-    COLORREF color = popup->result == COMBAT_MISS ? RGB(178, 183, 191) :
-        popup->incoming ? RGB(255, 116, 109) :
-        popup->result == COMBAT_EXCELLENT ? RGB(255, 221, 90) : RGB(245, 245, 237);
-    return RGB(18 + (GetRValue(color) - 18) * strength / 255,
-               24 + (GetGValue(color) - 24) * strength / 255,
-               25 + (GetBValue(color) - 25) * strength / 255);
-}
-
-static int place_combat_label(RECT *bounds, RECT dungeon, const RECT *placed,
-                              size_t count, int direction, int horizontal_step)
-{
-    static const int positions[][2] = {
-        {0, 0}, {0, 1}, {-1, 0}, {1, 0}, {0, 2},
-        {-1, 1}, {1, 1}, {-2, 0}, {2, 0}, {-1, 2}, {1, 2}
-    };
-    int height = bounds->bottom - bounds->top;
-    for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); ++i) {
-        RECT candidate = *bounds;
-        OffsetRect(&candidate, positions[i][0] * horizontal_step,
-                   positions[i][1] * height * direction);
-        if (candidate.left < dungeon.left)
-            OffsetRect(&candidate, dungeon.left - candidate.left, 0);
-        if (candidate.right > dungeon.right)
-            OffsetRect(&candidate, dungeon.right - candidate.right, 0);
-        if (candidate.top < dungeon.top)
-            OffsetRect(&candidate, 0, dungeon.top - candidate.top);
-        if (candidate.bottom > dungeon.bottom)
-            OffsetRect(&candidate, 0, dungeon.bottom - candidate.bottom);
-
-        size_t overlap = 0;
-        RECT intersection;
-        while (overlap < count &&
-               !IntersectRect(&intersection, &candidate, &placed[overlap]))
-            ++overlap;
-        if (overlap == count) {
-            *bounds = candidate;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static void draw_combat(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
-{
-    ULONGLONG now = GetTickCount64();
-    RECT dungeon = {grid.left, grid.top + grid.height,
-                    grid.left + cols * grid.width, grid.top + (rows - 1) * grid.height};
-    RECT placed[combat_capacity];
-    size_t placed_count = 0;
-    SetBkMode(dc, TRANSPARENT);
-    SetTextAlign(dc, TA_CENTER | TA_BASELINE | TA_NOUPDATECP);
-    for (size_t i = 0; i < combat_count; ++i) {
-        size_t index = (combat_next + combat_capacity - combat_count + i) % combat_capacity;
-        const struct combat_popup *popup = &combat_popups[index];
-        if (now < popup->started || now - popup->started >= combat_lifetime_ms ||
-            popup->row <= 0 || popup->row >= rows - 1 ||
-            popup->col < 0 || popup->col >= cols)
-            continue;
-
-        int age = (int)(now - popup->started);
-        const WCHAR *label = popup->result == COMBAT_EXCELLENT ? L"Excellent hit" :
-            popup->result == COMBAT_MISS ? L"Miss" : L"Hit";
-        int length = (int)wcslen(label);
-        SIZE extent;
-        if (!GetTextExtentPoint32W(dc, label, length, &extent))
-            continue;
-        int tile_top = grid.top + popup->row * grid.height;
-        int x = grid.left + popup->col * grid.width + grid.width / 2;
-        int label_height = font->tmHeight + 2;
-        int direction = popup->incoming ? 1 : -1;
-        int top = popup->incoming ? tile_top + grid.height + 2 : tile_top - label_height - 2;
-        int half_width = (extent.cx + 5) / 2;
-        if (top < dungeon.top || top + label_height > dungeon.bottom) {
-            int side = half_width + grid.width / 2 + 2;
-            x += x - side - half_width < dungeon.left ? side : -side;
-            top = tile_top + (grid.height - label_height) / 2;
-        }
-        top += direction * age * grid.height / combat_lifetime_ms;
-        RECT bounds = {x - half_width, top, x + half_width, top + label_height};
-        if (!place_combat_label(&bounds, dungeon, placed, placed_count, direction, 2 * grid.width))
-            continue;
-        placed[placed_count++] = bounds;
-        x = (bounds.left + bounds.right) / 2;
-        int y = bounds.top + 1 + font->tmAscent;
-        int strength = (combat_lifetime_ms - age) * 255 / 340;
-        if (strength > 255)
-            strength = 255;
-        SetTextColor(dc, background);
-        ExtTextOutW(dc, x + 1, y + 1, ETO_CLIPPED, &dungeon, label, length, NULL);
-        SetTextColor(dc, combat_color(popup, strength));
-        ExtTextOutW(dc, x, y, ETO_CLIPPED, &dungeon, label, length, NULL);
-    }
-    SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
-    SetBkMode(dc, OPAQUE);
-}
-
 static struct grid_layout grid_layout(RECT client)
 {
-    int width = client.right / (cols + sidebar_columns);
-    int height = client.bottom / (rows + 1);
+    int width = client.right / (view.cols + sidebar_columns);
+    int height = client.bottom / (view.rows + 1);
     int sidebar = is_map_visible() ? sidebar_columns * width : 0;
     return (struct grid_layout) {
-        (client.right - cols * width + sidebar) / 2,
-        (client.bottom - (rows + 1) * height) / 2,
+        (client.right - view.cols * width + sidebar) / 2,
+        (client.bottom - (view.rows + 1) * height) / 2,
         width, height
     };
 }
 
 static void execute_inventory_click(int index)
 {
-    const struct display_item *item = &status.items[index];
+    const struct display_item *item = &view.status.items[index];
     enum item_action action = item->action;
-    confirm_item = -1;
+    view.confirm_item = -1;
     if (action == ITEM_REMOVE_RING)
         clicked_hand = item->equipped == PACK_LEFT_RING ? 'l' : 'r';
     else if (action != ITEM_REMOVE_ARMOR)
         clicked_item = item->slot;
-    pending_key = item_actions[action].command;
+    pending_key = sidebar_command(action);
 }
 
 static void click_inventory(HWND hwnd, POINT point)
 {
-    if (!command_input || !is_map_visible())
+    if (!view.command_input || !is_map_visible())
         return;
     RECT client;
     GetClientRect(hwnd, &client);
     struct grid_layout grid = grid_layout(client);
     RECT footer = action_footer(grid);
-    if (confirm_item >= 0 && PtInRect(&footer, point)) {
+    if (view.confirm_item >= 0 && PtInRect(&footer, point)) {
         if (point.x >= footer.right - 11 * grid.width &&
             point.x < footer.right - 5 * grid.width)
-            execute_inventory_click(confirm_item);
+            execute_inventory_click(view.confirm_item);
         else if (point.x >= footer.right - 5 * grid.width)
-            confirm_item = -1;
+            view.confirm_item = -1;
     } else {
         int index = inventory_at(grid, point);
-        if (index < 0 || status.items[index].action == ITEM_NO_ACTION)
-            confirm_item = -1;
-        else if (item_actions[status.items[index].action].confirm)
-            confirm_item = index;
+        if (index < 0 || view.status.items[index].action == ITEM_NO_ACTION)
+            view.confirm_item = -1;
+        else if (sidebar_needs_confirmation(view.status.items[index].action))
+            view.confirm_item = index;
         else
             execute_inventory_click(index);
     }
@@ -1013,7 +339,7 @@ static int update_text_cell(HWND hwnd, POINT point)
     int x = point.x - grid.left, y = point.y - grid.top;
     int row = -1, col = -1;
     if (grid.width > 0 && grid.height > 0 && x >= 0 && y >= 0 &&
-        x < cols * grid.width && y < rows * grid.height) {
+        x < view.cols * grid.width && y < view.rows * grid.height) {
         row = y / grid.height;
         col = x / grid.width;
     }
@@ -1065,15 +391,15 @@ static int mouse_tile(struct grid_layout grid, POINT point)
 {
     int x = point.x - grid.left;
     int y = point.y - grid.top;
-    if (x < 0 || x >= cols * grid.width ||
-        y < grid.height || y >= (rows - 1) * grid.height)
+    if (x < 0 || x >= view.cols * grid.width ||
+        y < grid.height || y >= (view.rows - 1) * grid.height)
         return -1;
-    return (y / grid.height) * cols + x / grid.width;
+    return (y / grid.height) * view.cols + x / grid.width;
 }
 
 static void click_dungeon(HWND hwnd, POINT point)
 {
-    if (!is_map_visible() || (!command_input && !direction_input))
+    if (!is_map_visible() || (!view.command_input && !direction_input))
         return;
     RECT client;
     GetClientRect(hwnd, &client);
@@ -1081,7 +407,7 @@ static void click_dungeon(HWND hwnd, POINT point)
     if (index < 0)
         return;
 
-    int row = index / cols, col = index % cols;
+    int row = index / view.cols, col = index % view.cols;
     if (direction_input) {
         char direction = screen_map_direction(row, col);
         if (direction)
@@ -1096,42 +422,51 @@ static void click_dungeon(HWND hwnd, POINT point)
     }
 }
 
-static void draw_mouse_look(HDC dc, struct grid_layout grid, int baseline)
+static int hover_index = -1;
+static char hover_label[100];
+
+static void refresh_hover(HWND hwnd)
 {
-    if (!tracking_mouse || !describe_tile)
+    RECT client;
+    hover_index = -1;
+    if (!hwnd || !is_map_visible() || !view.tracking_mouse || !view.describe_tile)
         return;
-    int index = mouse_tile(grid, mouse);
+    GetClientRect(hwnd, &client);
+    int index = mouse_tile(grid_layout(client), view.mouse);
     if (index < 0)
         return;
-
-    int glyph = frame[index] & A_CHARTEXT;
-    const char *description = glyph == ' ' ? "no visible detail" : describe_tile(glyph);
+    int glyph = view.frame[index] & A_CHARTEXT;
+    const char *description = glyph == ' ' ? "no visible detail" : view.describe_tile(glyph);
     if (!description)
         return;
+    hover_index = index;
+    int row = index / view.cols, col = index % view.cols;
+    const char *action = direction_input ?
+        (screen_map_direction(row, col) ? "Aim" : NULL) :
+        view.command_input ? screen_map_action(row, col).hint : NULL;
 
-    int tile_x = grid.left + (index % cols) * grid.width;
-    int tile_y = grid.top + (index / cols) * grid.height;
+    snprintf(hover_label, sizeof(hover_label), "Look: %s%s%s", description,
+                          action ? "  |  Click: " : "", action ? action : "");
+}
+
+static void draw_mouse_look(HDC dc, struct grid_layout grid, int baseline)
+{
+    int index = hover_index;
+    if (index < 0)
+        return;
+    int glyph = view.frame[index] & A_CHARTEXT;
+    int tile_x = grid.left + (index % view.cols) * grid.width;
+    int tile_y = grid.top + (index / view.cols) * grid.height;
     RECT tile = {tile_x, tile_y, tile_x + grid.width, tile_y + grid.height};
     SetDCBrushColor(dc, RGB(107, 129, 116));
     FrameRect(dc, &tile, (HBRUSH)GetStockObject(DC_BRUSH));
 
-    int row = index / cols, col = index % cols;
-    const char *action = direction_input ?
-        (screen_map_direction(row, col) ? "Aim" : NULL) :
-        command_input ? screen_map_action(row, col).hint : NULL;
-    char label[100];
-    int length = snprintf(label, sizeof(label), "Look: %s%s%s", description,
-                          action ? "  |  Click: " : "", action ? action : "");
-    if (length < 0)
-        return;
-    if (length >= (int)sizeof(label))
-        length = (int)sizeof(label) - 1;
-    int top = grid.top + rows * grid.height;
-    RECT bounds = {grid.left, top, grid.left + cols * grid.width, top + grid.height};
+    int top = grid.top + view.rows * grid.height;
+    RECT bounds = {grid.left, top, grid.left + view.cols * grid.width, top + grid.height};
     SetTextColor(dc, glyph >= 'A' && glyph <= 'Z' ? enemy_color : item_color(glyph, foreground));
     SetBkColor(dc, background);
     ExtTextOutA(dc, grid.left, top + baseline, ETO_OPAQUE | ETO_CLIPPED,
-                &bounds, label, (UINT)length, NULL);
+                &bounds, hover_label, (UINT)strlen(hover_label), NULL);
 }
 
 static void paint(HWND hwnd)
@@ -1168,8 +503,8 @@ static void paint(HWND hwnd)
     int baseline = (height - metrics.tmHeight) / 2 + metrics.tmAscent;
     UINT old_alignment = SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
     int show_player = player_cell_visible();
-    int show_status = !console_visible && status_visible;
-    int text_rows = rows - show_status;
+    int show_status = !console_visible && view.status_visible;
+    int text_rows = view.rows - show_status;
     int band = text_mouse_active() && highlight_row >= 0 && highlight_row < text_rows;
     if (band) {                         /* hovered line on a text screen */
         RECT strip = { left + highlight_col0 * width - width / 2, top + highlight_row * height,
@@ -1180,11 +515,11 @@ static void paint(HWND hwnd)
         DeleteObject(hover);
     }
     for (int row = 0; row < text_rows; ++row) {
-        for (int col = 0; col < cols; ++col) {
-            chtype cell = console_visible ? console_cell(row, col) : frame[row * cols + col];
+        for (int col = 0; col < view.cols; ++col) {
+            chtype cell = console_visible ? console_cell(row, col) : view.frame[row * view.cols + col];
             RECT bounds = { left + col * width, top + row * height,
                             left + (col + 1) * width, top + (row + 1) * height };
-            int is_player = show_player && row == player_row && col == player_col;
+            int is_player = show_player && row == view.player_row && col == view.player_col;
             cell_background = band && row == highlight_row &&
                               col >= highlight_col0 && col <= highlight_col1 ?
                               hover_background : background;
@@ -1222,15 +557,7 @@ static void paint(HWND hwnd)
             FillRect(dc, &knob, brush);
         }
     }
-    if (show_status)
-        draw_shots(dc, grid, baseline);
-    if (show_player) {
-        RECT bounds = {left + player_col * width, top + player_row * height,
-                       left + (player_col + 1) * width, top + (player_row + 1) * height};
-        RECT dungeon = {left, top + height, left + cols * width, top + (rows - 1) * height};
-        draw_player_particles(dc, bounds, dungeon, GetTickCount64());
-        draw_player(dc, bounds, baseline, frame[player_row * cols + player_col]);
-    }
+    draw_actors(dc, grid, baseline);
     if (show_status)
         draw_mouse_look(dc, grid, baseline);
     if (show_status) {
@@ -1242,8 +569,7 @@ static void paint(HWND hwnd)
         TEXTMETRICW compact_metrics = metrics;
         GetTextMetricsW(dc, &compact_metrics);
         draw_sidebar(dc, grid, &compact_metrics);
-        if (combat_count > 0)
-            draw_combat(dc, grid, &compact_metrics);
+        draw_combat(dc, grid, &compact_metrics);
         if (previous)
             SelectObject(dc, previous);
         if (compact)
@@ -1326,13 +652,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
         }
         return 0;
     case WM_SIZE:
+        refresh_hover(hwnd);
         update_animation_timer(hwnd);
         break;
     case WM_ERASEBKGND:
         return 1;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *limits = (MINMAXINFO *)data;
-        RECT minimum = {0, 0, (cols + sidebar_columns) * 7, (rows + 1) * 13};
+        RECT minimum = {0, 0, (view.cols + sidebar_columns) * 7, (view.rows + 1) * 13};
         AdjustWindowRect(&minimum, WS_OVERLAPPEDWINDOW, FALSE);
         limits->ptMinTrackSize.x = minimum.right - minimum.left;
         limits->ptMinTrackSize.y = minimum.bottom - minimum.top;
@@ -1343,17 +670,19 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
         RECT client;
         GetClientRect(hwnd, &client);
         struct grid_layout grid = grid_layout(client);
-        int previous = tracking_mouse ? mouse_tile(grid, mouse) : -1;
-        int previous_item = tracking_mouse ? inventory_at(grid, mouse) : -1;
-        if (!tracking_mouse) {
+        int previous = view.tracking_mouse ? mouse_tile(grid, view.mouse) : -1;
+        int previous_item = view.tracking_mouse ? inventory_at(grid, view.mouse) : -1;
+        if (!view.tracking_mouse) {
             TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, hwnd, 0};
-            tracking_mouse = TrackMouseEvent(&tracking) != 0;
+            view.tracking_mouse = TrackMouseEvent(&tracking) != 0;
         }
-        mouse = point;
+        view.mouse = point;
+        if (previous != mouse_tile(grid, point))
+            refresh_hover(hwnd);
         if (text_mouse_active() && update_text_cell(hwnd, point))
             post_text_mouse();
-        if (is_map_visible() && (mouse_tile(grid, mouse) != previous ||
-                                 inventory_at(grid, mouse) != previous_item))
+        if (is_map_visible() && (mouse_tile(grid, view.mouse) != previous ||
+                                 inventory_at(grid, view.mouse) != previous_item))
             InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     case WM_LBUTTONUP: {
@@ -1366,7 +695,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             post_text_mouse();
             return 0;
         }
-        if (confirm_item < 0)
+        if (view.confirm_item < 0)
             click_dungeon(hwnd, point);
         if (pending_key == ERR)
             click_inventory(hwnd, point);
@@ -1384,12 +713,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
         }
         break;
     case WM_MOUSELEAVE:
-        tracking_mouse = 0;
+        view.tracking_mouse = 0;
+        refresh_hover(hwnd);
         if (text_mouse_active() && !text_down && text_row >= 0) {
             text_row = text_col = -1;
             post_text_mouse();
         }
-        if (status_visible && !console_visible)
+        if (view.status_visible && !console_visible)
             InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     case WM_MOUSEWHEEL: {
@@ -1416,7 +746,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             int steps = sidebar_wheel / WHEEL_DELTA;
             sidebar_wheel %= WHEEL_DELTA;
             if (steps)
-                confirm_item = -1;
+                view.confirm_item = -1;
             scroll_sidebar(-3 * steps, sidebar_visible_rows(grid.height));
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
@@ -1428,25 +758,25 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
         if (console_visible && !console_prompt_active)
             scroll_history(hwnd, direction);
         else if (!console_visible && direction != ERR) {
-            confirm_item = -1;
-            pending_key = movement_command(direction, command_input && shifted_direction(key, data));
+            view.confirm_item = -1;
+            pending_key = movement_command(direction, view.command_input && shifted_direction(key, data));
         }
         return 0;
     }
     case WM_CHAR:
-        if (confirm_item >= 0) {
+        if (view.confirm_item >= 0) {
             if (key == 'y' || key == 'Y') {
-                execute_inventory_click(confirm_item);
+                execute_inventory_click(view.confirm_item);
                 return 0;
             }
-            confirm_item = -1;
+            view.confirm_item = -1;
             InvalidateRect(hwnd, NULL, FALSE);
             if (key == 'n' || key == 'N' || key == 27)
                 return 0;
         }
-        if (key == '\t' && command_input && is_map_visible()) {
-            if (status.swap_weapon && !(data & (1L << 30))) {
-                clicked_item = status.swap_weapon;
+        if (key == '\t' && view.command_input && is_map_visible()) {
+            if (view.status.swap_weapon && !(data & (1L << 30))) {
+                clicked_item = view.status.swap_weapon;
                 pending_key = 'w';
             }
             return 0;
@@ -1498,9 +828,10 @@ void rogue_set_text_input(int enabled)
 
 void rogue_set_command_input(int enabled)
 {
-    command_input = enabled;
-    confirm_item = -1;
-    if (window && tracking_mouse)
+    view.command_input = enabled;
+    refresh_hover(window);
+    view.confirm_item = -1;
+    if (window && view.tracking_mouse)
         InvalidateRect(window, NULL, FALSE);
 }
 
@@ -1521,7 +852,8 @@ int rogue_take_clicked_hand(void)
 void rogue_set_direction_input(int enabled)
 {
     direction_input = enabled;
-    if (window && tracking_mouse)
+    refresh_hover(window);
+    if (window && view.tracking_mouse)
         InvalidateRect(window, NULL, FALSE);
 }
 
@@ -1537,15 +869,16 @@ void display_open(int row_count, int col_count, const chtype *cells,
 {
     if (window)
         return;
-    rows = row_count;
-    cols = col_count;
-    frame = cells;
-    describe_tile = describe;
-    tracking_mouse = 0;
+    view.rows = row_count;
+    view.cols = col_count;
+    view.frame = cells;
+    view.describe_tile = describe;
+    view.tracking_mouse = 0;
     pending_key = ERR;
     console_visible = 0;
-    status_visible = 0;
-    sidebar_offset = sidebar_wheel = 0;
+    view.status_visible = 0;
+    sidebar_reset();
+    sidebar_wheel = 0;
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW type = {0};
     type.style = CS_HREDRAW | CS_VREDRAW;
@@ -1555,7 +888,7 @@ void display_open(int row_count, int col_count, const chtype *cells,
     type.lpszClassName = window_class;
     RegisterClassW(&type);
 
-    RECT size = {0, 0, (cols + sidebar_columns) * 10, (rows + 1) * 24};
+    RECT size = {0, 0, (view.cols + sidebar_columns) * 10, (view.rows + 1) * 24};
     AdjustWindowRect(&size, WS_OVERLAPPEDWINDOW, FALSE);
     window = CreateWindowW(type.lpszClassName, L"Rogue", WS_OVERLAPPEDWINDOW,
                            CW_USEDEFAULT, CW_USEDEFAULT, size.right - size.left,
@@ -1573,11 +906,13 @@ void display_present(int row, int col, int show_cursor, int hero_row, int hero_c
     cursor_row = row;
     cursor_col = col;
     cursor_visible = show_cursor;
-    player_row = hero_row;
-    player_col = hero_col;
-    status_visible = hud != NULL;
-    if (status_visible)
-        status = *hud;
+    update_actor_motion(hud, hero_row, hero_col);
+    view.player_row = hero_row;
+    view.player_col = hero_col;
+    view.status_visible = hud != NULL;
+    if (view.status_visible)
+        view.status = *hud;
+    refresh_hover(window);
     update_animation_timer(window);
     InvalidateRect(window, NULL, FALSE);
     UpdateWindow(window);
@@ -1591,7 +926,7 @@ void display_close(void)
         animation_timer_running = 0;
         rogue_clear_combat();
         rogue_clear_shots();
-        player_row = player_col = -1;
+        view.player_row = view.player_col = -1;
         DestroyWindow(window);
         window = NULL;
     }

@@ -60,14 +60,29 @@ write_save(FILE *savef)
 }
 
 #ifdef ROGUE_WIN_SCREEN
-static char close_save_path[MAXSTR];
+static char default_save_path[MAXSTR];
+
+void remember_save_default(void)
+{
+    strcpy(default_save_path, file_name);
+}
+
+void select_save_destination(const char *path)
+{
+    strcpy(file_name, path);
+    remember_save_default();
+}
+
+const char *save_default(void)
+{
+    return default_save_path;
+}
 
 bool
 prepare_close_save(void)
 {
     struct stat info;
-    strcpy(close_save_path, file_name);
-    return *close_save_path && (stat(close_save_path, &info) == 0 || errno != ENOENT);
+    return *file_name && (stat(file_name, &info) == 0 || errno != ENOENT);
 }
 
 const char *
@@ -75,10 +90,10 @@ save_on_close(void)
 {
     char temporary[MAXSTR];
 
-    if (!*close_save_path)
+    if (!*file_name)
 	return "No save path is configured. Use S to choose a save file.";
     int length = snprintf(temporary, sizeof(temporary), "%s.%lu.tmp",
-			  close_save_path, (unsigned long)GetCurrentProcessId());
+			  file_name, (unsigned long)GetCurrentProcessId());
     if (length < 0 || (size_t)length >= sizeof(temporary))
 	return "The save path is too long. Use S to choose another save file.";
 
@@ -105,7 +120,7 @@ save_on_close(void)
 	return "Could not write the save. The game is still open.";
     }
 
-    if (!MoveFileExA(temporary, close_save_path, MOVEFILE_WRITE_THROUGH))
+    if (!MoveFileExA(temporary, file_name, MOVEFILE_WRITE_THROUGH))
     {
 	DWORD error = GetLastError();
 	remove(temporary);
@@ -192,13 +207,13 @@ gotfile:
 		    msg("Please answer Y or N");
 	    }
 	    msg("file name: %s", buf);
-	    md_unlink(file_name);
+	    md_unlink(buf);
 	}
-	strcpy(file_name, buf);
-	if ((savef = fopen(file_name, "w")) == NULL)
+	if ((savef = fopen(buf, "w")) == NULL)
 	    msg("%s", strerror(errno));
     } while (savef == NULL);
 
+    strcpy(file_name, buf);
     save_file(savef);
     /* NOTREACHED */
 }

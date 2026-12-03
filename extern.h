@@ -144,6 +144,7 @@ void    playltchars(void);
 void	print_disc(char);
 void	load_opts_file(bool include_save_path);
 void	save_opts_file(void);
+void apply_play_options(char *environment_options);
 void    quit(int);
 void    resetltchars(void);
 void	rollwand();

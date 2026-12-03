@@ -51,7 +51,7 @@ bool pack_used[26] = {			/* Is the character used in the pack? */
 
 char dir_ch;				/* Direction from last get_dir() call */
 char file_name[MAXSTR];			/* Save file name */
-char macro[MAXSTR] = "50s";		/* Typed for you by the x key */
+int max_autosearch = 50;
 char huh[MAXSTR];			/* The last message printed */
 char *p_colors[MAXPOTIONS];		/* Colors of the potions */
 char prbuf[2*MAXSTR];			/* buffer for sprintfs */
@@ -357,7 +357,7 @@ struct h_list helpstr[] = {
     {'z',	"<dir>	zap a wand in a direction",		TRUE},
     {'^',	"<dir>	identify trap type",			TRUE},
     {'s',	"	search for trap/secret door",		TRUE},
-    {'x',	"	type your macro (set it in options)",	TRUE},
+    {'x',	"	search repeatedly until healed",	TRUE},
     {'>',	"	go down a staircase",			TRUE},
     {'<',	"	go up a staircase",			TRUE},
     {'.',	"	rest for a turn",			TRUE},

@@ -198,6 +198,13 @@ From PowerShell in the repository, run `build.cmd` to build:
 ```
 
 The launcher sets the execution policy for its PowerShell process only.
+With CMake on your path, run the Windows regression checks from the repository:
+
+```powershell
+cmake --build build --config Release --target rogue_regression
+ctest --test-dir build -C Release --output-on-failure
+```
+
 Use `-Run` to launch the game after a successful build, or
 `-Configuration Debug` to build with debug symbols. The executable is
 written to `build\Release\rogue.exe` by default.
@@ -206,6 +213,8 @@ The game opens a single resizable window with an 80×24 grid. Move with the
 arrow keys, numpad, or Rogue's letter commands. The numpad supports
 diagonals and uses `5` to wait. Hold Shift with an arrow or numpad direction
 to run and stop at forks.
+Press `x` to search once at full HP. While injured, it repeats until you heal
+or reach Maximum Autosearch (1–255, default 50). A discovery can end it early.
 Press Tab to swap back to your previous weapon. The inventory marks the
 weapon you can switch to with `[Tab]`.
 Press `?` for help. Press the

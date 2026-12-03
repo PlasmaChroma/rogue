@@ -483,7 +483,7 @@ extern bool	after, again, allscore, amulet, door_stop, fight_flush,
 		seenstairs, stat_msg, terse, to_death, tombstone;
 
 extern char	dir_ch, file_name[], home[], huh[], *inv_t_name[],
-		l_last_comm, l_last_dir, last_comm, last_dir, macro[], *Numname,
+		l_last_comm, l_last_dir, last_comm, last_dir, *Numname,
 		outbuf[], *p_colors[], *r_stones[], *release, runch,
 		*s_names[], take, *tr_name[], *ws_made[], *ws_type[];
 
@@ -660,6 +660,9 @@ int	save(int which);
 void	save_file(FILE *savef);
 #ifdef ROGUE_WIN_SCREEN
 bool	prepare_close_save(void);
+void remember_save_default(void);
+void select_save_destination(const char *path);
+const char *save_default(void);
 const char *save_on_close(void);
 #endif
 void	save_game();
@@ -725,8 +728,8 @@ char	be_trapped(coord *tc);
 char	floor_ch();
 char	pack_char();
 char	readchar();
-void	macro_start(void);
-bool	macro_busy(void);
+extern int max_autosearch;
+int autosearch_count(int remaining);
 char	rnd_thing();
 
 char	*charge_str(THING *obj);

@@ -19,6 +19,16 @@
 #endif
 #include "rogue.h"
 
+/* A fresh press always searches once. A healing turn can finish an
+ * existing batch before the next command is requested. */
+int
+autosearch_count(int remaining)
+{
+    if (pstats.s_hpt >= max_hp)
+        return remaining ? 0 : 1;
+    return remaining ? remaining : max_autosearch;
+}
+
 /*
  * command:
  *	Process the user commands
@@ -31,7 +41,6 @@ command()
     char *fp;
     THING *mp;
     static char countch, direction, newcount = FALSE;
-    bool typing;
 
     if (on(player, ISHASTE))
 	ntimes++;
@@ -75,6 +84,8 @@ command()
 #endif
 	if (!no_command)
 	{
+	    if (count && countch == 'x')
+		count = autosearch_count(count);
 	    if (running || to_death)
 		ch = runch;
 	    else if (count)
@@ -84,13 +95,7 @@ command()
 #ifdef ROGUE_WIN_SCREEN
 		rogue_set_command_input(TRUE);
 #endif
-		typing = macro_busy();
 		ch = readchar();
-		if (ch == 'x' && !typing && macro[0] != '\0')
-		{
-		    macro_start();		/* x types the macro for you */
-		    ch = readchar();
-		}
 #ifdef ROGUE_WIN_SCREEN
 		rogue_set_command_input(FALSE);
 #endif
@@ -153,7 +158,14 @@ command()
 	    /*
 	     * execute a command
 	     */
-	    if (count && !running)
+	    if (ch == 'x')
+            {
+                if (!count)
+                    count = autosearch_count(0);
+                countch = 'x';
+                ch = 's';
+            }
+            if (count && !running)
 		count--;
 	    if (ch != 'a' && ch != ESCAPE && !(running || count || to_death))
 	    {

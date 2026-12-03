@@ -123,6 +123,7 @@ main(int argc, char **argv, char **envp)
     atexit(snd_shutdown);
 #endif
 #ifdef ROGUE_WIN_SCREEN
+    remember_save_default();
     bool resume = prepare_close_save();
     char *restore_path = argc == 2 && strcmp(argv[1], "-n") != 0 ? argv[1] :
                          argc == 1 && resume ? "-r" : NULL;
@@ -283,7 +284,6 @@ tstp(int ignored)
 void
 playit()
 {
-    char *opts;
 
     /*
      * set up defaults for slow terminals
@@ -304,9 +304,7 @@ playit()
      */
     /* Restore preferences after terminal defaults or loading an older save.
      * Keep the active save path chosen at startup. */
-    load_opts_file(FALSE);
-    if ((opts = getenv("ROGUEOPTS")) != NULL)
-	parse_opts(opts);
+    apply_play_options(getenv("ROGUEOPTS"));
 
 
     oldpos = hero;

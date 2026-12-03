@@ -331,8 +331,10 @@ static int item_glyph(int glyph)
 
 static void record_sighting(struct display_sightings *sightings, int glyph)
 {
-    if (sightings->glyphs[glyph]++ == 0)
+    if (sightings->glyphs[glyph]++ == 0) {
         ++sightings->kinds;
+        sightings->descriptions[glyph] = describe_glyph(glyph);
+    }
 }
 
 static void snapshot_sightings(struct display_status *status)
@@ -342,8 +344,13 @@ static void snapshot_sightings(struct display_status *status)
             int glyph = map_glyph(row, col);
             THING *monster = moat(row, col);
             int visible_monster = monster != NULL && (see_monst(monster) || on(player, SEEMONST));
-            if (monster_glyph(glyph) && visible_monster)
+            if (monster_glyph(glyph) && visible_monster) {
                 record_sighting(&status->enemies, glyph);
+                if (status->actor_count < sizeof(status->actors) / sizeof(status->actors[0]))
+                    status->actors[status->actor_count++] = (struct display_actor){
+                        (uintptr_t)monster, row, col, monster->t_oldch
+                    };
+            }
             // Include anything presented as an item, including a disguised mimic.
             else if (item_glyph(glyph) && cansee(row, col) &&
                      (visible_monster || find_obj(row, col) != NULL))

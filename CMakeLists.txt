@@ -13,7 +13,7 @@ add_executable(rogue WIN32
     io.c list.c mach_dep.c main.c mdport.c misc.c monsters.c move.c
     new_level.c options.c pack.c passages.c potions.c rings.c rip.c rooms.c
     save.c scrolls.c state.c sticks.c things.c vers.c weapons.c wizard.c xcrypt.c
-    windows/screen.c windows/display.c windows/filedialog.c
+    windows/screen.c windows/display.c windows/sidebar.c windows/animation.c windows/filedialog.c
     sound/sound.c sound/mixer.c sound/dsp.c sound/music.c sound/modal.c sound/sound_win32.c
     sound/vessel_bridge.cpp ${VESSEL_SOURCES}
 )
@@ -36,3 +36,6 @@ add_custom_command(TARGET rogue POST_BUILD
             $<TARGET_FILE_DIR:rogue>/sounds/kenney
     COMMENT "Copying sounds beside rogue.exe")
 add_dependencies(rogue gen_placeholders)
+
+enable_testing()
+add_subdirectory(tests)

@@ -83,6 +83,35 @@ static void	opt_menu(void);
 #define opt_readchar()	readchar()
 #endif
 
+/* Counts use the same 1..255 range as Rogue's numbered commands. */
+static void set_search_limit(const char *value, size_t length)
+{
+    int n = 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (value[i] < '0' || value[i] > '9')
+            return;
+        n = n * 10 + value[i] - '0';
+        if (n > 255)
+            return;
+    }
+    if (n > 0)
+        max_autosearch = n;
+}
+
+static void put_search_limit(void *unused)
+{
+    wprintw(hw, "%d", max_autosearch);
+}
+
+static int get_search_limit(void *unused, WINDOW *win)
+{
+    char value[MAXSTR] = "";
+    int result = get_str(value, win);
+    if (result == NORM)
+        set_search_limit(value, strlen(value));
+    return result;
+}
+
 OPTION	optlist[] = {
     {"terse",	 "Terse output",
 		 &terse,	put_bool,	get_bool	},
@@ -102,8 +131,8 @@ OPTION	optlist[] = {
 		 whoami,	put_str,	get_str		},
     {"fruit",	 "Fruit",
 		 fruit,		put_str,	get_str		},
-    {"macro",	 "Macro for the x key",
-		 macro,		put_str,	get_str		},
+    {"autosearch", "Maximum Autosearch (x)",
+		 &max_autosearch, put_search_limit, get_search_limit		},
     {"file",	 "Save file",
 		 file_name,	put_str,	get_str		},
 #ifdef ROGUE_SOUND
@@ -226,6 +255,12 @@ load_opts_file(bool include_save_path)
 	if (value == NULL)
 	    continue;
 	*value++ = '\0';
+        if (strcmp(line, "macro") == 0) {
+            size_t digits = strspn(value, "0123456789");
+            if (strcmp(value + digits, "s") == 0)
+                set_search_limit(digits ? value : "1", digits ? digits : 1);
+            continue;
+        }
 	for (OPTION *op = optlist; op < optlist + NUM_OPTS; ++op)
 	{
 	    if (strcmp(line, op->o_name) != 0)
@@ -234,6 +269,8 @@ load_opts_file(bool include_save_path)
 		(op->o_opt != file_name || (include_save_path && *value)) &&
 		(op->o_opt != whoami || *value))
 		strcpy(op->o_opt, value);
+	    else if (op->o_putfunc == put_search_limit)
+                set_search_limit(value, strlen(value));
 	    else if (op->o_putfunc == put_bool &&
 		     (strcmp(value, "1") == 0 || strcmp(value, "0") == 0))
 		*(bool *)op->o_opt = *value == '1';
@@ -257,8 +294,15 @@ save_opts_file()
     fprintf(fp, "# Rogue options kept between games\n");
     for (OPTION *op = optlist; op < optlist + NUM_OPTS; ++op)
     {
-	if (op->o_putfunc == put_str)
+#ifdef ROGUE_WIN_SCREEN
+        if (op->o_opt == file_name)
+            fprintf(fp, "file=%s\n", save_default());
+        else
+#endif
+        if (op->o_putfunc == put_str)
 	    fprintf(fp, "%s=%s\n", op->o_name, (char *)op->o_opt);
+        else if (op->o_putfunc == put_search_limit)
+            fprintf(fp, "%s=%d\n", op->o_name, max_autosearch);
 	else if (op->o_putfunc == put_bool)
 	    fprintf(fp, "%s=%d\n", op->o_name, *(bool *)op->o_opt != 0);
 	else if (op->o_putfunc == put_inv_t)
@@ -275,7 +319,10 @@ save_opts_file()
 void
 pr_optname(OPTION *op)
 {
-    wprintw(hw, "%s (\"%s\"): ", op->o_prompt, op->o_name);
+    if (op->o_putfunc == put_search_limit)
+        wprintw(hw, "%s: ", op->o_prompt);
+    else
+        wprintw(hw, "%s (\"%s\"): ", op->o_prompt, op->o_name);
 }
 
 /*
@@ -477,6 +524,8 @@ draw_slider_line(OPTION *op, int hover)
 static int
 opt_value_col(OPTION *op)
 {
+    if (op->o_putfunc == put_search_limit)
+        return (int)strlen(op->o_prompt) + 2;
     return (int)(strlen(op->o_prompt) + strlen(op->o_name)) + 7;
 }
 
@@ -488,6 +537,8 @@ opt_line_end(OPTION *op)
 
     if (op->o_putfunc == put_slider)
 	len = SLIDER_STEPS + 7;
+    else if (op->o_putfunc == put_search_limit)
+        len = 3;
     else if (op->o_putfunc == put_bool)
 	len = 5;
     else if (op->o_putfunc == put_inv_t)
@@ -524,7 +575,7 @@ opt_selectable(int row)
 static bool
 opt_is_text(OPTION *op)
 {
-    return op->o_putfunc == put_str;
+    return op->o_putfunc == put_str || op->o_putfunc == put_search_limit;
 }
 
 /*
@@ -655,7 +706,20 @@ opt_activate(int row)
     else if (op->o_putfunc == put_mdepth)
 	mdepth_next();
     else if (op->o_opt == (void *) file_name)
-	rogue_choose_save_file(file_name, MAXSTR);
+    {
+        char path[MAXSTR];
+        strcpy(path, file_name);
+        if (rogue_choose_save_file(path, sizeof path))
+            select_save_destination(path);
+    }
+    else if (op->o_putfunc == put_search_limit)
+    {
+        wmove(hw, row, opt_value_col(op));
+        wclrtoeol(hw);
+        opt_editing = TRUE;
+        get_search_limit(op->o_opt, hw);
+        opt_editing = FALSE;
+    }
     else if (opt_is_text(op))
     {
 	char old[MAXSTR];
@@ -1077,6 +1141,14 @@ parse_opts(char *str)
 	    {
 		if (op->o_putfunc == put_bool)	/* if option is a boolean */
 		    *(bool *)op->o_opt = TRUE;	/* NOSTRICT */
+        else if (op->o_putfunc == put_search_limit)
+        {
+            if (*sp == '=')
+                ++sp;
+            size_t length = strcspn(sp, ",");
+            set_search_limit(sp, length);
+            sp += length;
+        }
 #ifdef ROGUE_SOUND
 		else if (op->o_putfunc == put_slider)	/* volume=NN */
 		{
@@ -1176,4 +1248,20 @@ strucpy(char *s1, char *s2, int len)
 	s2++;
     }
     *s1 = '\0';
+}
+
+
+void
+apply_play_options(char *environment_options)
+{
+#ifdef ROGUE_WIN_SCREEN
+    char active[MAXSTR];
+    strcpy(active, file_name);
+#endif
+    load_opts_file(FALSE);
+    if (environment_options)
+        parse_opts(environment_options);
+#ifdef ROGUE_WIN_SCREEN
+    strcpy(file_name, active);
+#endif
 }
