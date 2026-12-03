@@ -20,6 +20,7 @@
 #include "sound.h"
 #define SOUND(ev)	snd_play(ev)
 #define AMBIENCE(lvl)	snd_ambience(lvl)
+char	*sound_settings_file(void);	/* options.c */
 #else
 #define SOUND(ev)	((void)0)
 #define AMBIENCE(lvl)	((void)0)

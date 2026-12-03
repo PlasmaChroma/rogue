@@ -40,6 +40,18 @@ typedef struct optstruct	OPTION;
 
 void	pr_optname(OPTION *op);
 
+#ifdef ROGUE_SOUND
+/*
+ * Volume sliders.  o_opt points at one of these ids; the value itself
+ * lives in the sound module.
+ */
+static int	slider_volume = 0, slider_ambience = 1;
+void	put_slider(void *vp);
+int	get_slider(void *vp, WINDOW *win);
+static int	slider_get(int id);
+static void	slider_set(int id, int value);
+#endif
+
 OPTION	optlist[] = {
     {"terse",	 "Terse output",
 		 &terse,	put_bool,	get_bool	},
@@ -60,7 +72,13 @@ OPTION	optlist[] = {
     {"fruit",	 "Fruit",
 		 fruit,		put_str,	get_str		},
     {"file",	 "Save file",
-		 file_name,	put_str,	get_str		}
+		 file_name,	put_str,	get_str		},
+#ifdef ROGUE_SOUND
+    {"volume",	 "Sound effects volume",
+		 &slider_volume,	put_slider,	get_slider	},
+    {"ambience", "Ambience volume",
+		 &slider_ambience,	put_slider,	get_slider	},
+#endif
 };
 
 /*
@@ -111,6 +129,9 @@ option()
     /*
      * Switch back to original screen
      */
+#ifdef ROGUE_SOUND
+    snd_save_settings(sound_settings_file());
+#endif
     wmove(hw, LINES - 1, 0);
     waddstr(hw, "--Press space to continue--");
     wrefresh(hw);
@@ -163,6 +184,108 @@ put_inv_t(void *ip)
 {
     waddstr(hw, inv_t_name[*(int *) ip]);
 }
+
+#ifdef ROGUE_SOUND
+#define SLIDER_STEPS	20
+
+static int
+slider_get(int id)
+{
+    return id == slider_ambience ? snd_get_ambience_volume() : snd_get_volume();
+}
+
+static void
+slider_set(int id, int value)
+{
+    if (id == slider_ambience)
+	snd_set_ambience_volume(value);
+    else
+	snd_set_volume(value);
+}
+
+/*
+ * sound_settings_file:
+ *	Where the volume settings are kept: beside the save file
+ */
+char *
+sound_settings_file()
+{
+    static char path[MAXSTR];
+
+    strncpy(path, home, MAXSTR - 20);
+    path[MAXSTR - 20] = '\0';
+    strcat(path, "rogue-sound.ini");
+    return path;
+}
+
+/*
+ * put_slider:
+ *	Draw a volume as a bar, e.g. [##########----------]  50%
+ */
+void
+put_slider(void *vp)
+{
+    int value = slider_get(*(int *) vp), i;
+
+    waddch(hw, '[');
+    for (i = 0; i < SLIDER_STEPS; i++)
+	waddch(hw, i < (value * SLIDER_STEPS + 50) / 100 ? '#' : '-');
+    wprintw(hw, "] %3d%%", value);
+}
+
+/*
+ * get_slider:
+ *	Adjust a volume with the arrow keys (or h/l; H/L for big steps).
+ *	Changes are heard immediately.
+ */
+int
+get_slider(void *vp, WINDOW *win)
+{
+    int id = *(int *) vp;
+    int oy, ox, value, step;
+
+    getyx(win, oy, ox);
+    for (;;)
+    {
+	wmove(win, oy, ox);
+	put_slider(vp);
+	waddstr(win, "   <- -> to adjust, Enter when done");
+	wclrtoeol(win);
+	wmove(win, oy, ox);
+	wrefresh(win);
+	step = 0;
+	switch (readchar())
+	{
+	    case 'h': case '<': case ',':
+		step = -5;
+	    when 'l': case '>': case '.':
+		step = 5;
+	    when 'H':
+		step = -20;
+	    when 'L':
+		step = 20;
+	    when '\n':
+	    case '\r':
+		wmove(win, oy, ox);
+		put_slider(vp);
+		wclrtoeol(win);
+		waddch(win, '\n');
+		return NORM;
+	    when ESCAPE:
+		return QUIT;
+	    when '-':
+		return MINUS;
+	}
+	if (step != 0)
+	{
+	    value = slider_get(id) + step;
+	    slider_set(id, value < 0 ? 0 : value > 100 ? 100 : value);
+	    if (id == slider_volume)
+		SOUND(SND_PICKUP);	/* let them hear the new level */
+	}
+    }
+}
+#endif
 
 /*
  * get_bool:
@@ -429,6 +552,16 @@ parse_opts(char *str)
 	    {
 		if (op->o_putfunc == put_bool)	/* if option is a boolean */
 		    *(bool *)op->o_opt = TRUE;	/* NOSTRICT */
+#ifdef ROGUE_SOUND
+		else if (op->o_putfunc == put_slider)	/* volume=NN */
+		{
+		    for (str = sp; *str == '='; str++)
+			continue;
+		    slider_set(*(int *) op->o_opt, atoi(str));
+		    for (sp = str; isdigit(*sp); sp++)
+			continue;
+		}
+#endif
 		else				/* string option */
 		{
 		    /*

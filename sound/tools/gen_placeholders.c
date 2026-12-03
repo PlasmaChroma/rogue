@@ -147,6 +147,8 @@ render(const sfx *s, const char *dir)
 /* Ambience                                                            */
 /* ------------------------------------------------------------------ */
 
+#define AMB_VARIANTS 6
+
 static unsigned long nseed = 99991;
 
 static double
@@ -263,7 +265,7 @@ make_shot(const char *dir, const char *name, double seconds, shot_fn fn,
 static double
 shot_drip(long i, long n, int var, double *st)
 {
-    static const double base[] = { 700, 900, 1150, 820 };
+    static const double base[] = { 700, 900, 1150, 820, 1400, 610, 1020, 760 };
     double v = 0;
     int e;
     (void)n; (void)st;
@@ -273,7 +275,9 @@ shot_drip(long i, long n, int var, double *st)
         if (d < 0) continue;
         t = (double)d / RATE;
         if (t > 0.06) continue;
-        v += pow(0.35, e) * sin(2 * PI * base[var & 3] * (t + 18 * t * t)) * exp(-t * 70);
+        /* odd variants: a heavier "plip" with a slower chirp and decay */
+        v += pow(0.35, e) * sin(2 * PI * base[var & 7] * (t + (var & 1 ? 9 : 18) * t * t))
+             * exp(-t * (var & 1 ? 45 : 70));
     }
     return v;
 }
@@ -360,9 +364,10 @@ make_ambience(const char *dir)
     ok += make_bed(dir, "amb_bed_abyss",   260, 0.22, 41.0, 0.08, 0.15);
     ok += make_bed(dir, "amb_bed_depths",  160, 0.18, 31.0, 0.13, 0.20);
     for (k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
-        for (v = 1; v <= 3; v++) {
+        for (v = 1; v <= AMB_VARIANTS; v++) {
             sprintf(name, "%s_%d", kinds[k].name, v);
-            ok += make_shot(dir, name, kinds[k].secs * (0.85 + 0.15 * v),
+            nseed = 99991UL * (unsigned long)(v + 7 * (int)k);   /* distinct noise */
+            ok += make_shot(dir, name, kinds[k].secs * (0.75 + 0.1 * v),
                             kinds[k].fn, v, kinds[k].gain);
         }
     return ok;
@@ -373,7 +378,7 @@ main(int argc, char **argv)
 {
     size_t i;
     int ok = 0, amb;
-    const int amb_expected = 4 + 6 * 3;
+    const int amb_expected = 4 + 6 * AMB_VARIANTS;
 
     if (argc != 2) {
         fprintf(stderr, "usage: %s <output-dir>\n", argv[0]);

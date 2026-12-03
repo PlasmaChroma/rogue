@@ -103,6 +103,7 @@ main(int argc, char **argv, char **envp)
 
     init_check();			/* check for legal startup */
 #ifdef ROGUE_SOUND
+    snd_load_settings(sound_settings_file());	/* saved volumes */
     snd_init_default();			/* silent no-op if no device/files */
     atexit(snd_shutdown);
 #endif

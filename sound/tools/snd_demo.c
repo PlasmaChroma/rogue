@@ -96,6 +96,17 @@ main(int argc, char **argv)
         snd_ambience(0);
         snd_play(SND_DEATH);
         sleep_ms(3500);
+    } else if (strcmp(mode, "silent") == 0) {
+        /* master volume 0: the mixer and ambience scheduler run for real,
+           but nothing reaches the speakers -- a crash/soak test */
+        int secs = argc > 3 ? atoi(argv[3]) : 60;
+        snd_set_volume(0);
+        for (i = 0; i < secs; i++) {
+            snd_ambience(1 + (i / 5) % 24);     /* walk the tiers */
+            sleep_ms(1000);
+        }
+        snd_ambience(0);
+        printf("silent soak: %d s ok\n", secs);
     } else if (strcmp(mode, "amb") == 0) {
         int depth = argc > 3 ? atoi(argv[3]) : 1;
         int secs = argc > 4 ? atoi(argv[4]) : 30;

@@ -86,18 +86,36 @@ It has two layers:
 
 1. **Bed:** a long seamless loop per tier (`amb_bed_shallow/deep/abyss/depths.wav`).
    Changing tier crossfades over 3 s.
-2. **One-shots** at random intervals, each with a random pan (wide stereo)
-   and random volume: `amb_drip`, `amb_gust`, `amb_rumble`, `amb_creak`,
-   `amb_stone`, `amb_eerie` (each with `_1.._8` variants).
+2. **One-shots** at random intervals: `amb_drip`, `amb_gust`, `amb_rumble`,
+   `amb_creak`, `amb_stone`, `amb_eerie` (each with `_1.._8` variants).
+   Each one is placed somewhere in the cave:
+   - a random **distance**, biased towards far. Far sounds are quieter,
+     low-pass filtered (from 12 kHz near down to about 700 Hz far) and
+     narrower in the stereo field;
+   - a random **pitch** within a per-kind range (±12–25%) and a random pan;
+   - **clusters** for drips, pebbles and creaks: 2–4 repeats from the same spot;
+   - **echoes** (more likely and longer deeper down): delayed, quieter,
+     darker copies from the opposite side;
+   - the same kind never plays twice in a row, and some gaps are long
+     **lulls** (2.5× as long).
 
-| Tier | Levels | Bed | One-shot mix | Gap between one-shots |
-|---|---|---|---|---|
-| shallow | 1-6 | airy, no drone | mostly drips, some pebbles | 3-9 s |
-| deep | 7-13 | darker, faint drone | drips + gusts + pebbles | 4-11 s |
-| abyss | 14-20 | low drone | gusts, rumbles, creaks, some eerie | 5-13 s |
-| depths | 21+ | lowest, loudest drone | rumbles and eerie moans | 6-16 s |
+   The per-tier and per-kind numbers are the `tiers[]` and `kind_info[]`
+   tables in `sound.c`.
 
-All of this is the `tiers[]` table at the top of `sound.c`, so it's easy to tune.
+| Tier | Levels | Bed | One-shot mix | Gap between one-shots | Echo chance |
+|---|---|---|---|---|---|
+| shallow | 1-6 | airy, no drone | mostly drips, some pebbles | 7-20 s | 30% |
+| deep | 7-13 | darker, faint drone | drips + gusts + pebbles | 8-22 s | 45% |
+| abyss | 14-20 | low drone | gusts, rumbles, creaks, some eerie | 9-25 s | 55% |
+| depths | 21+ | lowest, loudest drone | rumbles and eerie moans | 10-28 s | 65% |
+
+## In-game settings
+
+The options screen (`O`) has two sliders at the bottom: **Sound effects
+volume** and **Ambience volume**. Use ←/→ or h/l to move 5% (H/L to move 20%)
+and Enter to accept. Changes are heard immediately. They're saved to
+`rogue-sound.ini` beside the save file (your Documents folder) and loaded at
+startup. `ROGUEOPTS=volume=60,ambience=40` also works and wins over the file.
 
 ## Integration (done)
 

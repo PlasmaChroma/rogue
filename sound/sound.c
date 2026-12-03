@@ -6,6 +6,7 @@
  * mixer only has to step through them (with a little random pitch shift
  * for repeated sounds such as combat hits) and sum the voices.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,7 @@
 #include "sound_backend.h"
 
 #define MAX_VARIANTS  8
-#define MAX_VOICES    16
+#define MAX_VOICES    24
 #define MAX_PATH_LEN  512
 
 typedef struct {
@@ -30,6 +31,10 @@ typedef struct {
                                overflow a 32-bit long */
     int    gain_l, gain_r;  /* 0..256 per-side gain (pan baked in) */
     int    ambient;         /* scaled by ambience volume, not master only */
+    long   delay;           /* frames of silence before it starts */
+    long   lp;              /* one-pole lowpass coefficient, 0..4096
+                               (4096 = no filtering) */
+    long   lp_l, lp_r;      /* lowpass state */
 } voice;
 
 /* ---- ambience ---------------------------------------------------- */
@@ -48,20 +53,45 @@ static const char *const kind_names[AMB_KINDS] = {
 /*
  * How each tier sounds: the one-shot gap range and how likely each kind
  * is.  Upper levels drip; deeper ones gust and rumble; the bottom is
- * sparse, low and unsettling.
+ * sparse, low and unsettling.  echo_pct is how often a sound gets cave
+ * reflections, which grows with depth.
  */
 typedef struct {
     int min_gap_s, max_gap_s;
     int weight[AMB_KINDS];      /* drip gust rumble creak stone eerie */
     int gain;                   /* 0..256 one-shot level */
+    int echo_pct;               /* chance of echoes */
+    int lull_pct;               /* chance a gap is a long lull (x2.5) */
 } amb_tier;
 
 static const amb_tier tiers[AMB_TIERS] = {
-    {  3,  9, { 10, 3, 0, 1, 2, 0 }, 150 },   /* shallow: 1-6   */
-    {  4, 11, {  6, 5, 2, 2, 3, 0 }, 170 },   /* deep:    7-13  */
-    {  5, 13, {  2, 5, 5, 3, 2, 2 }, 190 },   /* abyss:   14-20 */
-    {  6, 16, {  1, 3, 5, 2, 1, 5 }, 200 },   /* depths:  21+   */
+    {  7, 20, { 10, 3, 0, 1, 3, 0 }, 150, 30, 15 },   /* shallow: 1-6   */
+    {  8, 22, {  6, 5, 2, 2, 3, 0 }, 170, 45, 15 },   /* deep:    7-13  */
+    {  9, 25, {  2, 5, 5, 3, 2, 2 }, 190, 55, 20 },   /* abyss:   14-20 */
+    { 10, 28, {  1, 3, 5, 2, 1, 5 }, 200, 65, 25 },   /* depths:  21+   */
 };
+
+/*
+ * Per-kind variation: pitch range, whether it tends to come in clusters
+ * (a few drips from the same spot, a trickle of pebbles), and how far
+ * away it can sound (far = quieter, duller, narrower).
+ */
+typedef struct {
+    int pitch_pct;              /* +/- random pitch */
+    int cluster_pct;            /* chance of 2-4 repeats */
+    int cluster_gap_ms;         /* longest gap inside a cluster */
+    int max_dist;               /* 0..100 farthest it can be placed */
+} amb_kind;
+
+static const amb_kind kind_info[AMB_KINDS] = {
+    { 22, 45, 1400, 100 },      /* drip   */
+    { 25,  0,    0,  80 },      /* gust   */
+    { 15,  0,    0, 100 },      /* rumble */
+    { 20, 20,  900,  90 },      /* creak  */
+    { 15, 40,  700, 100 },      /* stone  */
+    { 12,  0,    0, 100 },      /* eerie  */
+};
+static int           amb_last_kind = -1;
 
 typedef struct {
     const sample *smp;
@@ -310,7 +340,7 @@ load_set(const char *dir, const char *name, sample *set)
  */
 static void
 start_voice_locked(const sample *smp, int gain, int pan, long step,
-                   int priority, int ambient)
+                   int priority, int ambient, long delay, long lp)
 {
     int v, slot = -1;
 
@@ -335,7 +365,20 @@ start_voice_locked(const sample *smp, int gain, int pan, long step,
     voices[slot].gain_l  = gain * (100 - (pan > 0 ? pan : 0)) / 100;
     voices[slot].gain_r  = gain * (100 + (pan < 0 ? pan : 0)) / 100;
     voices[slot].ambient = ambient;
+    voices[slot].delay   = delay;
+    voices[slot].lp      = lp < 1 ? 1 : lp > 4096 ? 4096 : lp;
+    voices[slot].lp_l    = 0;
+    voices[slot].lp_r    = 0;
     voice_priority[slot] = priority;
+}
+
+/* one-pole lowpass coefficient (0..4096) for a cutoff frequency */
+static long
+lp_coef(double hz)
+{
+    if (hz >= SND_RATE / 2)
+        return 4096;
+    return (long)(4096.0 * (1.0 - exp(-2.0 * 3.14159265358979 * hz / SND_RATE)));
 }
 
 static unsigned long
@@ -347,20 +390,57 @@ amb_rand(void)
     return amb_rng & 0xFFFFFFFFUL;
 }
 
+/* uniform integer in lo..hi inclusive */
+static int
+amb_range(int lo, int hi)
+{
+    return hi <= lo ? lo : lo + (int)(amb_rand() % (unsigned long)(hi - lo + 1));
+}
+
 static long
 amb_next_gap(const amb_tier *t)
 {
-    long span = (long)(t->max_gap_s - t->min_gap_s) * SND_RATE;
-    return (long)t->min_gap_s * SND_RATE +
-           (span > 0 ? (long)(amb_rand() % (unsigned long)span) : 0);
+    long gap = (long)amb_range(t->min_gap_s * 10, t->max_gap_s * 10) * SND_RATE / 10;
+    if (amb_range(1, 100) <= t->lull_pct)
+        gap = gap * 5 / 2;                  /* a long quiet stretch */
+    return gap;
 }
 
-/* audio thread, lock held: maybe fire an ambient one-shot */
+static int
+amb_pick_kind(const amb_tier *t)
+{
+    int k, total = 0, roll;
+
+    for (k = 0; k < AMB_KINDS; k++)
+        if (nkinds[k])
+            total += t->weight[k];
+    if (total == 0)
+        return -1;
+    roll = (int)(amb_rand() % (unsigned long)total);
+    for (k = 0; k < AMB_KINDS; k++) {
+        if (!nkinds[k])
+            continue;
+        if ((roll -= t->weight[k]) < 0)
+            return k;
+    }
+    return -1;
+}
+
+/*
+ * audio thread, lock held: when the countdown runs out, place one
+ * ambient sound somewhere in the cave -- with a random distance (far is
+ * quieter, duller and narrower), pitch and pan -- plus sometimes a short
+ * cluster of repeats and cave echoes.
+ */
 static void
 amb_tick_locked(int frames)
 {
     const amb_tier *t;
-    int k, total = 0, roll;
+    const amb_kind *ki;
+    const sample *smp;
+    int    k, n, gain, pan, cents, var;
+    double dist, cutoff;
+    long   at;
 
     if (amb_tier_now < 0)
         return;
@@ -368,23 +448,49 @@ amb_tick_locked(int frames)
     if ((amb_countdown -= frames) > 0)
         return;
     amb_countdown = amb_next_gap(t);
-    for (k = 0; k < AMB_KINDS; k++)
-        if (nkinds[k])
-            total += t->weight[k];
-    if (total == 0)
+    if ((k = amb_pick_kind(t)) < 0)
         return;
-    roll = (int)(amb_rand() % (unsigned long)total);
-    for (k = 0; k < AMB_KINDS; k++) {
-        if (!nkinds[k])
-            continue;
-        if ((roll -= t->weight[k]) < 0)
-            break;
+    if (k == amb_last_kind)                 /* avoid the same kind twice */
+        k = amb_pick_kind(t);
+    amb_last_kind = k;
+    ki = &kind_info[k];
+
+    /* distance 0..1, biased towards far so most sounds sit back */
+    dist = (double)(amb_range(0, ki->max_dist) > amb_range(0, ki->max_dist)
+                    ? amb_range(ki->max_dist / 2, ki->max_dist)
+                    : amb_range(0, ki->max_dist)) / 100.0;
+    cutoff = 12000.0 * pow(0.06, dist);     /* 12 kHz near .. ~700 Hz far */
+    gain = (int)(t->gain * (1.0 - 0.65 * dist)) * amb_range(75, 100) / 100;
+    pan = (int)(amb_range(-85, 85) * (1.0 - 0.5 * dist));
+    cents = amb_range(-ki->pitch_pct, ki->pitch_pct);
+    var = (int)(amb_rand() % (unsigned long)nkinds[k]);
+    smp = &kinds[k][var];
+
+    start_voice_locked(smp, gain, pan, 65536L + 65536L * cents / 100,
+                       0, 1, 0, lp_coef(cutoff));
+
+    /* a few more from the same spot: drip... drip... drip */
+    at = 0;
+    if (ki->cluster_pct && amb_range(1, 100) <= ki->cluster_pct)
+        for (n = amb_range(1, 3); n > 0; n--) {
+            at += (long)amb_range(180, ki->cluster_gap_ms) * SND_RATE / 1000;
+            if (amb_range(1, 3) == 1)
+                var = (int)(amb_rand() % (unsigned long)nkinds[k]);
+            start_voice_locked(&kinds[k][var], gain * amb_range(55, 100) / 100,
+                               pan + amb_range(-10, 10),
+                               65536L + 65536L * (cents + amb_range(-4, 4)) / 100,
+                               0, 1, at, lp_coef(cutoff));
+        }
+
+    /* cave reflections: later, quieter, darker, from the other side */
+    if (amb_range(1, 100) <= t->echo_pct) {
+        long base = (long)amb_range(120, 300 + amb_tier_now * 90) * SND_RATE / 1000;
+        int  echoes = amb_tier_now >= 2 ? amb_range(1, 2) : 1;
+        for (n = 1; n <= echoes; n++)
+            start_voice_locked(smp, gain * (n == 1 ? 35 : 18) / 100,
+                               -pan * 7 / 10, 65536L + 65536L * cents / 100,
+                               0, 1, base * n, lp_coef(cutoff * (n == 1 ? 0.5 : 0.3)));
     }
-    start_voice_locked(&kinds[k][amb_rand() % (unsigned long)nkinds[k]],
-                       t->gain * (60 + (int)(amb_rand() % 41)) / 100,  /* 60-100% */
-                       (int)(amb_rand() % 161) - 80,                   /* wide pan */
-                       65536L + 65536L * ((int)(amb_rand() % 13) - 6) / 100,
-                       0, 1);
 }
 
 /* audio thread, lock held: add looping beds (with crossfade) to acc */
@@ -443,9 +549,18 @@ mix(short *out, int frames)
                 continue;
             gl = vc->ambient ? vc->gain_l * avol / 100 : vc->gain_l;
             gr = vc->ambient ? vc->gain_r * avol / 100 : vc->gain_r;
-            for (i = 0; i < chunk; i++) {
+            i = 0;
+            if (vc->delay > 0) {            /* scheduled for later */
+                if (vc->delay >= chunk) {
+                    vc->delay -= chunk;
+                    continue;
+                }
+                i = (int)vc->delay;
+                vc->delay = 0;
+            }
+            for (; i < chunk; i++) {
                 /* 12-bit fraction keeps (diff * frac) inside 32-bit long */
-                long f = vc->pos, frac = vc->frac >> 4, nf;
+                long f = vc->pos, frac = vc->frac >> 4, nf, xl, xr;
                 const short *s;
                 if (f >= vc->smp->frames) {
                     vc->smp = NULL;
@@ -453,8 +568,16 @@ mix(short *out, int frames)
                 }
                 nf = f + 1 < vc->smp->frames ? f + 1 : f;
                 s = vc->smp->data;
-                acc[i*2]   += ((s[f*2]   + (((long)(s[nf*2]   - s[f*2])   * frac) >> 12)) * gl) >> 8;
-                acc[i*2+1] += ((s[f*2+1] + (((long)(s[nf*2+1] - s[f*2+1]) * frac) >> 12)) * gr) >> 8;
+                xl = s[f*2]   + (((long)(s[nf*2]   - s[f*2])   * frac) >> 12);
+                xr = s[f*2+1] + (((long)(s[nf*2+1] - s[f*2+1]) * frac) >> 12);
+                if (vc->lp < 4096) {        /* distance muffling */
+                    vc->lp_l += ((xl - vc->lp_l) * vc->lp) >> 12;
+                    vc->lp_r += ((xr - vc->lp_r) * vc->lp) >> 12;
+                    xl = vc->lp_l;
+                    xr = vc->lp_r;
+                }
+                acc[i*2]   += (xl * gl) >> 8;
+                acc[i*2+1] += (xr * gr) >> 8;
                 vc->frac += vc->step;
                 vc->pos  += vc->frac >> 16;
                 vc->frac &= 0xFFFF;
@@ -615,7 +738,7 @@ snd_play(snd_event ev)
 
     snd_backend_lock();
     start_voice_locked(&variants[ev][pick], ei->gain, 0,
-                       65536L + 65536L * jitter / 100, ei->priority, 0);
+                       65536L + 65536L * jitter / 100, ei->priority, 0, 0, 4096);
     snd_backend_unlock();
 }
 
@@ -666,6 +789,37 @@ snd_ambience(int depth)
             amb_countdown = (long)SND_RATE * 2;     /* first sound soon-ish */
     }
     snd_backend_unlock();
+}
+
+int
+snd_load_settings(const char *path)
+{
+    FILE *fp;
+    char line[128];
+    int  v;
+
+    if ((fp = fopen(path, "r")) == NULL)
+        return 0;
+    while (fgets(line, sizeof line, fp) != NULL) {
+        if (sscanf(line, " volume = %d", &v) == 1)
+            snd_set_volume(v);
+        else if (sscanf(line, " ambience = %d", &v) == 1)
+            snd_set_ambience_volume(v);
+    }
+    fclose(fp);
+    return 1;
+}
+
+int
+snd_save_settings(const char *path)
+{
+    FILE *fp;
+
+    if ((fp = fopen(path, "w")) == NULL)
+        return 0;
+    fprintf(fp, "# Rogue sound settings (0-100)\nvolume=%d\nambience=%d\n",
+            master, amb_volume);
+    return fclose(fp) == 0;
 }
 
 void

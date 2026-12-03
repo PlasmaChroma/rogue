@@ -81,6 +81,14 @@ void        snd_ambience(int depth);
 void        snd_set_ambience_volume(int volume);    /* 0..100, default 60 */
 int         snd_get_ambience_volume(void);
 
+/*
+ * Volume settings as a tiny text file ("volume=80", "ambience=60").
+ * Load is fine before snd_init; a missing file keeps the defaults.
+ * Both return 1 on success.
+ */
+int         snd_load_settings(const char *path);
+int         snd_save_settings(const char *path);
+
 /* file-name stem for an event, e.g. "player_hit"; NULL if out of range */
 const char *snd_event_name(snd_event ev);
 /* how many variants were loaded for an event (0 = silent) */
