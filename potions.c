@@ -76,6 +76,7 @@ quaff()
 	    msg("that's undrinkable");
 	return;
     }
+    SOUND(SND_QUAFF);
     if (obj == cur_weapon)
 	cur_weapon = NULL;
 

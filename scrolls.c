@@ -43,6 +43,7 @@ read_scroll()
 	    msg("nothing to read");
 	return;
     }
+    SOUND(SND_READ);
     /*
      * Calculate the effect it has on the poor guy.
      */

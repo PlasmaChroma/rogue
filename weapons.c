@@ -57,6 +57,7 @@ missile(int ydelta, int xdelta)
     do_motion(obj, ydelta, xdelta);
     /*
      * AHA! Here it has hit something.  If it is a wall or a door,
+    SOUND(SND_THROW);
      * or if it misses (combat) the monster, put it on the floor
      */
     if (moat(obj->o_pos.y, obj->o_pos.x) == NULL ||
@@ -278,6 +279,7 @@ fallpos(coord *pos, coord *newpos)
 	    if (y == hero.y && x == hero.x)
 		continue;
 	    if (((ch = chat(y, x)) == FLOOR || ch == PASSAGE)
+    SOUND(SND_EQUIP);
 					&& rnd(++cnt) == 0)
 	    {
 		newpos->y = y;

@@ -1,0 +1,204 @@
+# Rogue sound system (prototype, not yet integrated)
+
+Self-contained sound effects and ambience for the Windows build. Nothing in
+the game's build references this folder yet; it builds and runs on its own.
+
+## Layout
+
+| File | Purpose |
+|---|---|
+| `sound.h` | Public API. The only header the game would include. |
+| `sound.c` | Portable core: WAV loader, event table, mixer, ambience scheduler. |
+| `sound_backend.h` | Contract between the mixer and a platform audio device. |
+| `sound_win32.c` | waveOut device (winmm only, no third-party code). |
+| `sound_null.c` | No-audio backend for the Unix curses build; every call is a no-op. |
+| `tools/gen_placeholders.c` | Synthesizes original placeholder WAVs for every event and ambience slot. |
+| `tools/snd_demo.c` | Console test bench. **Plays audio out loud** (except `check`). |
+| `tools/import_kenney.ps1` | Converts the two Kenney packs into `assets/kenney/`. |
+| `assets/kenney/` | Real CC0 sounds for 16 events plus 2 ambience kinds (see below). |
+| `assets/placeholder/` | Output of `gen_placeholders` (git-ignored; regenerate any time). Fills every gap. |
+
+## Building and trying it
+
+```powershell
+cmake -S sound -B sound\build -G "Visual Studio 17 2022" -A x64
+cmake --build sound\build --config Release
+sound\build\Release\gen_placeholders.exe sound\assets\placeholder
+sound\build\Release\snd_demo.exe sound\assets\placeholder check       # silent: lists what loaded
+sound\build\Release\snd_demo.exe sound\assets\placeholder all         # every event once
+sound\build\Release\snd_demo.exe sound\assets\placeholder fight       # overlapping combat
+sound\build\Release\snd_demo.exe sound\assets\placeholder descend 15  # ambience tiers 1 -> 22
+sound\build\Release\snd_demo.exe sound\assets\placeholder amb 18 60   # hold one depth
+```
+
+(`cmake` here is the one that ships with Visual Studio; `build.ps1` shows how
+to find it with `vswhere`.)
+
+## API
+
+```c
+snd_init("sounds");          /* load assets, open device; returns 0 if no audio */
+snd_play(SND_PLAYER_HIT);    /* fire-and-forget */
+snd_ambience(level);         /* call on every level change; 0 = fade out */
+snd_set_volume(80);          /* master, 0..100 */
+snd_set_ambience_volume(60); /* ambience relative to master */
+snd_set_enabled(0);          /* mute */
+snd_shutdown();
+```
+
+Every call is safe if `snd_init` failed, so the game never has to check.
+
+### Behaviour built into the mixer
+
+- **16 voices**, software mixed at 44.1 kHz stereo. When all are busy, a new
+  sound steals the lowest-priority voice (ambience is lowest; death/win highest).
+- **Variants:** `player_hit.wav`, `player_hit_1.wav` .. `player_hit_8.wav` all
+  load as alternatives. One is picked at random, never the same one twice in a row.
+- **Pitch jitter** (a few percent) on combat sounds, so long fights don't machine-gun.
+- **Rate limit** per event (e.g. 40 ms for hits), so a burst of identical
+  events in one turn plays once.
+- Any WAV loads: PCM 8/16/24/32-bit or float, mono or stereo, any sample rate.
+  Files are converted on load. **OGG/MP3 are not supported**, so convert those first
+  (see the asset notes).
+
+## Events and file names
+
+| File stem | When |
+|---|---|
+| `player_hit`, `player_crit`, `player_miss` | you attack |
+| `monster_hit`, `monster_miss` | a monster attacks you |
+| `monster_die` | you kill something |
+| `throw` | you throw/fire a missile |
+| `pickup`, `gold`, `drop` | items |
+| `equip`, `unequip` | armor / weapon / rings |
+| `quaff`, `read`, `zap`, `eat` | using items |
+| `stairs`, `door`, `secret`, `trap`, `teleport` | world |
+| `level_up`, `death`, `win` | milestones |
+
+A missing file just means that event is silent.
+
+## Ambience
+
+Ambience runs on the audio thread in real time, because Rogue blocks while
+waiting for a key and turns don't advance while you sit still.
+
+It has two layers:
+
+1. **Bed:** a long seamless loop per tier (`amb_bed_shallow/deep/abyss/depths.wav`).
+   Changing tier crossfades over 3 s.
+2. **One-shots** at random intervals, each with a random pan (wide stereo)
+   and random volume: `amb_drip`, `amb_gust`, `amb_rumble`, `amb_creak`,
+   `amb_stone`, `amb_eerie` (each with `_1.._8` variants).
+
+| Tier | Levels | Bed | One-shot mix | Gap between one-shots |
+|---|---|---|---|---|
+| shallow | 1-6 | airy, no drone | mostly drips, some pebbles | 3-9 s |
+| deep | 7-13 | darker, faint drone | drips + gusts + pebbles | 4-11 s |
+| abyss | 14-20 | low drone | gusts, rumbles, creaks, some eerie | 5-13 s |
+| depths | 21+ | lowest, loudest drone | rumbles and eerie moans | 6-16 s |
+
+All of this is the `tiers[]` table at the top of `sound.c`, so it's easy to tune.
+
+## Integration (done)
+
+The Windows build now uses this. Game code calls `SOUND(SND_xxx)` and
+`AMBIENCE(level)`, macros in `rogue.h` that compile to nothing unless
+`ROGUE_SOUND` is defined (only the Windows CMake build defines it, so the Unix
+build is unchanged). A post-build step copies `assets/kenney` and generates
+the placeholders into `build/Release/sounds/`. Players can drop their own
+WAVs into `sounds/custom/` to override any sound, or set `ROGUE_SOUND_DIR`
+to a `;`-separated folder list.
+
+The notes below record where everything went:
+
+1. **CMakeLists.txt:** add `sound/sound.c sound/sound_win32.c` to the
+   `rogue` target, add `sound` to the include dirs, and link `winmm`.
+   (Unix: add `sound/sound.c sound/sound_null.c` to the Makefile.)
+2. **Startup/shutdown:** call `snd_init("<exe dir>/sounds/kenney;<exe dir>/sounds/placeholder")`
+   after the window is up (a `;`-separated search list where the first folder
+   with a sound wins, so a `sounds/custom` folder could go first for
+   overrides), and `snd_shutdown()` on exit.
+3. **Hooks.** Each is one line, wrapped in `#ifdef ROGUE_WIN_SCREEN` like the
+   existing `rogue_show_combat()` calls in `fight.c`. Function names are given
+   rather than line numbers, since the code is moving:
+
+| Event | Where |
+|---|---|
+| player hit / crit / monster hit | `hit()` in `fight.c`: `er == NULL` means the player is the attacker; the same `i % 4 == 0` test already picks `COMBAT_EXCELLENT` |
+| player miss / monster miss | `miss()` in `fight.c` (same `er` test) |
+| monster die | `killed()` in `fight.c` |
+| throw | `missile()` in `weapons.c` |
+| pickup / gold | `add_pack()` in `pack.c` (skip when `silent`), `money()` in `pack.c` |
+| drop | `drop()` in `things.c` |
+| equip / unequip | `wear()`/`wield()` (`armor.c`/`weapons.c`), `ring_on()` (`rings.c`); `take_off()`, `ring_off()` |
+| quaff / read / zap / eat | `quaff()` `potions.c`, `read_scroll()` `scrolls.c`, `do_zap()` `sticks.c`, `eat()` `misc.c` |
+| stairs + ambience | `new_level()` in `new_level.c`: `snd_play(SND_STAIRS); snd_ambience(level);` |
+| door | `door_open()` in `move.c` |
+| secret | `search()` in `command.c`, where a hidden door/trap is revealed |
+| trap | `be_trapped()` in `move.c` |
+| teleport | `teleport()` in `wizard.c` |
+| level up | `check_level()` in `misc.c` (when the level actually rises) |
+| death / win | `death()` / `total_winner()` in `rip.c`, preceded by `snd_ambience(0)` |
+
+4. **Options:** a sound on/off and volume entry in `options.c`, saved with
+   the other options.
+5. Note that `to_death` fights (`F` command) skip `hit()`/`miss()` messages
+   early, so they'd be silent unless the hook goes above that early return.
+   That may be the better behaviour anyway.
+
+## Assets in use
+
+`sound/assets/kenney/` holds 57 WAVs converted from two CC0 packs by Kenney
+([RPG Audio](https://kenney.nl/assets/rpg-audio) and
+[Impact Sounds](https://kenney.nl/assets/impact-sounds)). Their license files
+are copied alongside. Credit is optional under CC0, but it would be nice in
+the game's credits: "Sound effects by Kenney (www.kenney.nl)".
+
+Load it ahead of the placeholders:
+
+```powershell
+sound\build\Release\snd_demo.exe "sound/assets/kenney;sound/assets/placeholder" all
+```
+
+| Covered by Kenney (16 events + 2 ambience) | Still placeholder (8 events + the rest of ambience) |
+|---|---|
+| hits, crits, misses, monster hits/misses/deaths, throw, pickup, gold, drop, equip, unequip, read, stairs (3 footsteps stitched together), door, trap, `amb_creak`, `amb_stone` (distant pickaxe) | `quaff`, `zap`, `eat`, `secret`, `teleport`, `level_up`, `death`, `win`, all four ambience beds, `amb_drip`, `amb_gust`, `amb_rumble`, `amb_eerie` |
+
+To regenerate the folder or change which file maps to which event, edit the
+`$map` table in `tools/import_kenney.ps1` and rerun it. It needs the two zips
+from kenney.nl ("Download", then "Continue without donating") and ffmpeg:
+
+```powershell
+.\sound\tools\import_kenney.ps1 -RpgZip ~\Downloads\kenney_rpg-audio.zip -ImpactZip ~\Downloads\kenney_impact-sounds.zip
+```
+
+## Candidate assets for the gaps
+
+All of these are listed as **CC0** (public domain, no attribution required)
+unless noted. Most ship **OGG**, which needs converting to WAV the same way
+`import_kenney.ps1` does it, or the loader would need an OGG decoder such as
+`stb_vorbis` (public domain).
+
+**Effects**
+
+| Pack | License | Good for |
+|---|---|---|
+| [80 CC0 RPG SFX](https://opengameart.org/content/80-cc0-rpg-sfx) (rubberduck) | CC0 per title (page not readable by me) | coins/gems (`gold`), item sounds (`pickup`), spells (`zap`, `teleport`) |
+| [100 CC0 metal and wood SFX](https://opengameart.org/content/100-cc0-metal-and-wood-sfx) (rubberduck) | CC0 | doors, locks, `equip`, `trap` |
+| [80 CC0 creature SFX](https://opengameart.org/content/80-cc0-creature-sfx) (rubberduck) | CC0 per title | monster grunts on `monster_hit`/`monster_die` |
+| [RPG Sound Pack](https://opengameart.org/content/rpg-sound-pack) (95 WAVs) | CC0 (per search listing) | battle, spells, drink (`quaff`), throw |
+| [512 sound effects (8-bit style)](https://opengameart.org/content/512-sound-effects-8-bit-style) (SubspaceAudio) | CC0 (per search listing) | a full retro set, if a chiptune feel is wanted |
+| [Kenney: Interface Sounds](https://kenney.nl/assets/interface-sounds) | CC0 | menus/options only |
+
+**Ambience**
+
+| Asset | License | Good for |
+|---|---|---|
+| [Dark Cavern Ambient](https://opengameart.org/content/dark-cavern-ambient) | CC0 (per search listing) | `amb_bed_abyss` / `amb_bed_depths` (file 002 is a continuous loop) |
+| [Loopable Dungeon Ambience](https://opengameart.org/content/loopable-dungeon-ambience) | **license unverified** | `amb_bed_shallow`/`deep` (low wind + drips) |
+| [Good CC0 ambient (collection)](https://opengameart.org/content/good-cc0-ambient) | CC0 collection | browsing for more beds |
+| [Dripping Water](https://opengameart.org/comment/40366) | **CC-BY 3.0: needs credit** | `amb_drip` |
+
+Pages marked "per search listing" or "unverified" returned HTTP 403 to automated
+fetching. Check the license on each page before using it, and keep a
+`sounds/CREDITS.txt` listing every file's source and license either way.

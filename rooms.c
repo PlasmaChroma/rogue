@@ -379,6 +379,8 @@ enter_room(coord *cp)
     char ch;
 
     rp = proom = roomin(cp);
+    if (!(rp->r_flags & ISGONE) && chat(cp->y, cp->x) == DOOR)
+	SOUND(SND_DOOR);		/* walked in through a doorway */
     door_open(rp);
     if (!(rp->r_flags & ISDARK) && !on(player, ISBLIND))
 	for (y = rp->r_pos.y; y < rp->r_max.y + rp->r_pos.y; y++)

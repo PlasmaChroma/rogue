@@ -274,6 +274,7 @@ be_trapped(coord *tc)
     pp->p_ch = TRAP;
     tr = pp->p_flags & F_TMASK;
     pp->p_flags |= F_SEEN;
+    SOUND(SND_TRAP);
     switch (tr)
     {
 	case T_DOOR:

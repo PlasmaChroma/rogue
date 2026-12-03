@@ -242,6 +242,8 @@ death(char monst)
     static time_t date;
     struct tm *localtime();
 
+    AMBIENCE(0);			/* fade the dungeon out */
+    SOUND(SND_DEATH);
     signal(SIGINT, SIG_IGN);
     purse -= purse / 10;
     signal(SIGINT, leave);
@@ -312,6 +314,8 @@ total_winner()
     int worth = 0;
     int oldpurse;
 
+    AMBIENCE(0);
+    SOUND(SND_WIN);
     clear();
     standout();
     addstr("                                                               \n");

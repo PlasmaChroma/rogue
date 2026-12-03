@@ -165,6 +165,7 @@ drop()
     obj->o_pos = hero;
     if (obj->o_type == AMULET)
 	amulet = FALSE;
+    SOUND(SND_DROP);
     msg("dropped %s", inv_name(obj, TRUE));
 }
 

@@ -66,6 +66,7 @@ ring_on()
 	return;
     }
     cur_ring[ring] = obj;
+    SOUND(SND_EQUIP);
 
     /*
      * Calculate the effect it has on the poor guy.
@@ -122,7 +123,10 @@ ring_off()
 	return;
     }
     if (dropcheck(obj))
+    {
+	SOUND(SND_UNEQUIP);
 	msg("was wearing %s(%c)", inv_name(obj, TRUE), obj->o_packch);
+    }
 }
 
 /*

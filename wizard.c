@@ -201,6 +201,7 @@ teleport()
 {
     static coord c;
 
+    SOUND(SND_TELEPORT);
     mvaddch(hero.y, hero.x, floor_at());
     find_floor((struct room *) NULL, &c, FALSE, TRUE);
     if (roomin(&c) != proom)

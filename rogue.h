@@ -12,7 +12,20 @@
 
 #include "extern.h"
 
-#undef lines 
+/*
+ * Sound effects (sound/sound.h).  Builds without ROGUE_SOUND, such as the
+ * Unix curses build, compile these away, arguments and all.
+ */
+#ifdef ROGUE_SOUND
+#include "sound.h"
+#define SOUND(ev)	snd_play(ev)
+#define AMBIENCE(lvl)	snd_ambience(lvl)
+#else
+#define SOUND(ev)	((void)0)
+#define AMBIENCE(lvl)	((void)0)
+#endif
+
+#undef lines
 
 #define NOOP(x) (x += 0)
 #define CCHAR(x) ( (char) (x & A_CHARTEXT) )

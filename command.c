@@ -547,7 +547,10 @@ foundone:
 		}
 	}
     if (found)
+    {
+	SOUND(SND_SECRET);
 	look(FALSE);
+    }
 }
 
 /*
@@ -688,6 +691,7 @@ d_level()
     {
 	level++;
 	seenstairs = FALSE;
+	SOUND(SND_STAIRS);
 	new_level();
     }
 }
@@ -707,6 +711,7 @@ u_level()
 	    level--;
 	    if (level == 0)
 		total_winner();
+	    SOUND(SND_STAIRS);
 	    new_level();
 	    msg("you feel a wrenching sensation in your gut");
 	}

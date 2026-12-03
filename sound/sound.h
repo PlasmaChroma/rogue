@@ -1,0 +1,89 @@
+/*
+ * sound.h -- event-driven sound effects for Rogue.
+ *
+ * Standalone module: not yet linked into the game.  See sound/README.md.
+ *
+ * The game only ever calls snd_play(SND_xxx).  Which file plays, how
+ * overlapping sounds are mixed, and whether audio exists at all on this
+ * platform are all hidden behind this interface.  Every function is a
+ * safe no-op if snd_init() failed or was never called.
+ */
+#ifndef ROGUE_SOUND_H
+#define ROGUE_SOUND_H
+
+typedef enum {
+    /* combat */
+    SND_PLAYER_HIT,         /* you hit a monster */
+    SND_PLAYER_CRIT,        /* you hit a monster hard ("excellent" hit) */
+    SND_PLAYER_MISS,        /* you swing and miss */
+    SND_MONSTER_HIT,        /* a monster hits you */
+    SND_MONSTER_MISS,       /* a monster misses you */
+    SND_MONSTER_DIE,        /* you killed something */
+    SND_THROW,              /* you throw / fire a missile */
+    /* items */
+    SND_PICKUP,             /* item added to your pack */
+    SND_GOLD,               /* gold picked up */
+    SND_DROP,               /* item dropped */
+    SND_EQUIP,              /* wear armor, wield weapon, put on ring */
+    SND_UNEQUIP,            /* take off armor / ring */
+    SND_QUAFF,              /* drink a potion */
+    SND_READ,               /* read a scroll */
+    SND_ZAP,                /* zap a wand or staff */
+    SND_EAT,                /* eat food */
+    /* world */
+    SND_STAIRS,             /* move to a new level */
+    SND_DOOR,               /* step into a room through a door */
+    SND_SECRET,             /* search revealed a secret door or trap */
+    SND_TRAP,               /* you sprang a trap */
+    SND_TELEPORT,           /* you were teleported */
+    SND_LEVEL_UP,           /* experience level gained */
+    SND_DEATH,              /* you died */
+    SND_WIN,                /* you escaped with the amulet */
+    SND_COUNT
+} snd_event;
+
+/*
+ * snd_init: open the audio device and load every <name>.wav and
+ * <name>_1.wav .. <name>_8.wav found in `dir` (event names are listed in
+ * snd_event_name()).  `dir` may be a ';'-separated search list of up to
+ * 4 folders, e.g. "sounds/custom;sounds/kenney;sounds/placeholder": for
+ * each sound the first folder that has it wins, so later folders fill
+ * gaps.  Missing files simply mean that event is silent.
+ * Returns 1 if audio is running, 0 if it is unavailable (still safe).
+ */
+int         snd_init(const char *dir);
+/*
+ * snd_init_default: snd_init with the game's standard search list, all
+ * beside the executable: sounds/custom (player overrides), sounds/kenney,
+ * sounds/placeholder.  ROGUE_SOUND_DIR, if set, replaces the list.
+ */
+int         snd_init_default(void);
+void        snd_shutdown(void);
+
+void        snd_play(snd_event ev);
+
+/* master volume, 0..100 (default 80); 0 or enabled==0 mutes */
+void        snd_set_volume(int volume);
+int         snd_get_volume(void);
+void        snd_set_enabled(int enabled);
+int         snd_get_enabled(void);
+
+/*
+ * Ambience: a looping bed plus occasional random one-shots (drips, gusts,
+ * rumbles...) that runs on the audio thread, so it keeps going while the
+ * game waits for a key.  Call snd_ambience(depth) on every level change;
+ * the dungeon depth picks a tier (shallow 1-6, deep 7-13, abyss 14-20,
+ * depths 21+) and changing tier crossfades.  depth 0 fades ambience out
+ * (death screen, menus).  Files: amb_bed_<tier>.wav and amb_<kind>[_N].wav,
+ * see sound/README.md.
+ */
+void        snd_ambience(int depth);
+void        snd_set_ambience_volume(int volume);    /* 0..100, default 60 */
+int         snd_get_ambience_volume(void);
+
+/* file-name stem for an event, e.g. "player_hit"; NULL if out of range */
+const char *snd_event_name(snd_event ev);
+/* how many variants were loaded for an event (0 = silent) */
+int         snd_variant_count(snd_event ev);
+
+#endif

@@ -42,6 +42,7 @@ wear()
     obj->o_flags |= ISKNOW;
     sp = inv_name(obj, TRUE);
     cur_armor = obj;
+    SOUND(SND_EQUIP);
     if (!terse)
 	addmsg("you are now ");
     msg("wearing %s", sp);
@@ -68,6 +69,7 @@ take_off()
     if (!dropcheck(cur_armor))
 	return;
     cur_armor = NULL;
+    SOUND(SND_UNEQUIP);
     if (terse)
 	addmsg("was");
     else

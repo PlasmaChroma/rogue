@@ -102,6 +102,10 @@ main(int argc, char **argv, char **envp)
     }
 
     init_check();			/* check for legal startup */
+#ifdef ROGUE_SOUND
+    snd_init_default();			/* silent no-op if no device/files */
+    atexit(snd_shutdown);
+#endif
 #ifdef ROGUE_WIN_SCREEN
     bool resume = prepare_close_save();
     char *restore_path = argc == 2 && strcmp(argv[1], "-n") != 0 ? argv[1] :
@@ -291,6 +295,7 @@ playit()
 #ifdef ROGUE_WIN_SCREEN
     rogue_set_close_handler(save_on_close);
 #endif
+    AMBIENCE(level);			/* new game or restored save */
     while (playing)
 	command();			/* Command execution */
     endit(0);

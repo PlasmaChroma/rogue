@@ -192,6 +192,7 @@ attack(THING *mp)
 	}
 	else
 	{
+	    SOUND(SND_MONSTER_HIT);	/* ice monster: no hit() message */
 #ifdef ROGUE_WIN_SCREEN
 	    rogue_show_combat(hero.y, hero.x, COMBAT_HIT, TRUE);
 #endif
@@ -531,6 +532,7 @@ prname(char *mname, bool upper)
 void
 thunk(THING *weap, char *mname, bool noend)
 {
+    SOUND(SND_PLAYER_HIT);
     if (to_death)
 	return;
     if (weap->o_type == WEAPON)
@@ -556,6 +558,7 @@ hit(char *er, char *ee, bool noend, const coord *target)
 
     if (to_death)
     {
+	SOUND(er == NULL ? SND_PLAYER_HIT : SND_MONSTER_HIT);
 #ifdef ROGUE_WIN_SCREEN
 	if (target)
 	    rogue_show_combat(target->y, target->x, COMBAT_HIT, er != NULL);
@@ -572,6 +575,8 @@ hit(char *er, char *ee, bool noend, const coord *target)
 	    i += 4;
 	s = h_names[i];
     }
+    SOUND(er != NULL ? SND_MONSTER_HIT :
+	  i % 4 == 0 ? SND_PLAYER_CRIT : SND_PLAYER_HIT);
 #ifdef ROGUE_WIN_SCREEN
     if (target)
 	rogue_show_combat(target->y, target->x,
@@ -596,6 +601,7 @@ miss(char *er, char *ee, bool noend)
     int i;
     extern char *m_names[];
 
+    SOUND(er == NULL ? SND_PLAYER_MISS : SND_MONSTER_MISS);
     if (to_death)
 	return;
     addmsg(prname(er, TRUE));
@@ -619,6 +625,7 @@ miss(char *er, char *ee, bool noend)
 void
 bounce(THING *weap, char *mname, bool noend)
 {
+    SOUND(SND_PLAYER_MISS);
     if (to_death)
 	return;
     if (weap->o_type == WEAPON)
@@ -671,6 +678,7 @@ killed(THING *tp, bool pr)
 {
     char *mname;
 
+    SOUND(SND_MONSTER_DIE);
     pstats.s_exp += tp->t_stats.s_exp;
 
     /*

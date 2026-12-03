@@ -72,6 +72,7 @@ do_zap()
 	msg("nothing happens");
 	return;
     }
+    SOUND(SND_ZAP);
     switch (obj->o_which)
     {
 	case WS_LIGHT:

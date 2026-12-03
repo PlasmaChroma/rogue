@@ -296,6 +296,7 @@ eat()
 	    msg("that's Inedible!");
 	return;
     }
+    SOUND(SND_EAT);
     if (food_left < 0)
 	food_left = 0;
     if ((food_left += HUNGERTIME - 200 + rnd(400)) > STOMACHSIZE)
@@ -345,6 +346,7 @@ check_level()
 	add = roll(i - olevel, 10);
 	max_hp += add;
 	pstats.s_hpt += add;
+	SOUND(SND_LEVEL_UP);
 	msg("welcome to level %d", i);
     }
 }

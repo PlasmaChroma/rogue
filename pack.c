@@ -154,6 +154,7 @@ out:
      */
     if (!silent)
     {
+	SOUND(SND_PICKUP);
 	if (!terse)
 	    addmsg("you now have ");
 	msg("%s (%c)", inv_name(obj, !terse), obj->o_packch);
@@ -464,6 +465,7 @@ money(int value)
     chat(hero.y, hero.x) = (proom->r_flags & ISGONE) ? PASSAGE : FLOOR;
     if (value > 0)
     {
+	SOUND(SND_GOLD);
 	if (!terse)
 	    addmsg("you found ");
 	msg("%d gold pieces", value);
