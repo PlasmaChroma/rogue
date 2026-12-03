@@ -5,6 +5,9 @@
 #include <wchar.h>
 
 #include "item_icons.h"
+#ifdef ROGUE_SOUND
+#include "sound.h"
+#endif
 #include "../food.h"
 
 static const COLORREF sidebar_background = RGB(24, 32, 32);
@@ -314,6 +317,12 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
     }
 
     OffsetRect(&line, 0, 4 * height);
+#ifdef ROGUE_SOUND
+    const char *zone = snd_zone_name(current_view->status.dungeon_level);
+    if (zone != NULL)
+        snprintf(details, sizeof(details), "Dungeon level %d (%s)", current_view->status.dungeon_level, zone);
+    else
+#endif
     snprintf(details, sizeof(details), "Dungeon level %d", current_view->status.dungeon_level);
     sidebar_text(dc, line, baseline, foreground, details);
     OffsetRect(&line, 0, height);

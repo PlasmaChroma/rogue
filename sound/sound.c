@@ -989,6 +989,15 @@ music_mood(int tier)
     return tier < 0 || music_depth == SND_DEPTH_AUTO ? tier : music_depth - 1;
 }
 
+const char *
+snd_zone_name(int depth)
+{
+    static const char *const names[AMB_TIERS] = { "Shallow", "Deep", "Abyss", "Depths" };
+    int tier = depth_to_tier(depth);
+
+    return tier < 0 ? NULL : names[tier];
+}
+
 void
 snd_ambience(int depth)
 {

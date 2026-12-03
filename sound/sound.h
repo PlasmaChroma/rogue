@@ -116,6 +116,10 @@ int         snd_get_enabled(void);
  * see sound/README.md.
  */
 void        snd_ambience(int depth);
+/* the zone a dungeon level is in, as the ambience and music hear it:
+   "Shallow" (1-6), "Deep" (7-13), "Abyss" (14-20), "Depths" (21+);
+   NULL at depth 0 */
+const char *snd_zone_name(int depth);
 void        snd_set_ambience_volume(int volume);    /* 0..100, default 60 */
 
 /*
