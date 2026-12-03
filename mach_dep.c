@@ -47,6 +47,7 @@
 #include <errno.h>
 #include <time.h>
 #include <curses.h>
+#include "console.h"
 #include "extern.h"
 
 #define NOOP(x) (x += 0)
@@ -80,11 +81,11 @@ init_check()
 #if defined(MAXLOAD) || defined(MAXUSERS)
     if (too_much())
     {
-	printf("Sorry, %s, but the system is too loaded now.\n", whoami);
-	printf("Try again later.  Meanwhile, why not enjoy a%s %s?\n",
+	rogue_printf("Sorry, %s, but the system is too loaded now.\n", whoami);
+	rogue_printf("Try again later.  Meanwhile, why not enjoy a%s %s?\n",
 	    vowelstr(fruit), fruit);
 	if (author())
-	    printf("However, since you're a good guy, it's up to you\n");
+	    rogue_printf("However, since you're a good guy, it's up to you\n");
 	else
 	    exit(1);
     }
@@ -120,8 +121,12 @@ open_score()
     }
 
     if (scoreboard == NULL) { 
+#ifdef ROGUE_WIN_SCREEN
+         rogue_printf("Could not open %s for writing: %s\n", scorefile, strerror(errno));
+#else
          fprintf(stderr, "Could not open %s for writing: %s\n", scorefile, strerror(errno)); 
          fflush(stderr); 
+#endif
     } 
 #else
     scoreboard = NULL;
@@ -327,8 +332,8 @@ chmsg(char *fmt, int arg)
 	msg(fmt, arg);
     else
     {
-	printf(fmt, arg);
-	putchar('\n');
+	rogue_printf(fmt, arg);
+	rogue_putchar('\n');
 	fflush(stdout);
     }
 }
@@ -400,11 +405,15 @@ over:
     }
     else
     {
-	printf("The score file is very busy.  Do you want to wait longer\n");
-	printf("for it to become free so your score can get posted?\n");
-	printf("If so, type \"y\"\n");
+	rogue_printf("The score file is very busy.  Do you want to wait longer\n");
+	rogue_printf("for it to become free so your score can get posted?\n");
+#ifdef ROGUE_WIN_SCREEN
+	if (rogue_console_prompt(" Score file busy   |   Y to wait, any other key to skip") == 'y')
+#else
+	rogue_printf("If so, type \"y\"\n");
 	(void) fgets(prbuf, MAXSTR, stdin);
 	if (prbuf[0] == 'y')
+#endif
 	    for (;;)
 	    {
 		if ((lfd=fopen(lockfile, "w+")) != 0)

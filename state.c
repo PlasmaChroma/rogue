@@ -129,7 +129,8 @@ rs_read_int(FILE *inf, int *i)
     if (read_error || format_error)
         return(READSTAT);
 
-    rs_read(inf, &input, 4);
+    if (rs_read(inf, &input, 4) != 0)
+        return(READSTAT);
 
     if (big_endian)
     {
@@ -330,7 +331,8 @@ rs_read_short(FILE *inf, short *i)
     if (read_error || format_error)
         return(READSTAT);
 
-    rs_read(inf, &input, 2);
+    if (rs_read(inf, &input, 2) != 0)
+        return(READSTAT);
 
     if (big_endian)
     {
@@ -749,10 +751,14 @@ rs_read_window(FILE *inf, WINDOW *win)
     width  = getmaxx(win);
     height = getmaxy(win);
 
-    rs_read_marker(inf, RSID_WINDOW);
-
-    rs_read_int(inf, &maxlines);
-    rs_read_int(inf, &maxcols);
+    if (rs_read_marker(inf, RSID_WINDOW) != 0 ||
+        rs_read_int(inf, &maxlines) != 0 || rs_read_int(inf, &maxcols) != 0)
+        return(READSTAT);
+    if (maxlines <= 0 || maxcols <= 0)
+    {
+        format_error = TRUE;
+        return(READSTAT);
+    }
 
     for(row = 0; row < maxlines; row++)
         for(col = 0; col < maxcols; col++)
@@ -1408,10 +1414,15 @@ rs_read_object_list(FILE *inf, THING **list)
     if (read_error || format_error)
         return(READSTAT);
 
-    rs_read_marker(inf, RSID_OBJECTLIST);
-    rs_read_int(inf, &cnt);
+    if (rs_read_marker(inf, RSID_OBJECTLIST) != 0 || rs_read_int(inf, &cnt) != 0)
+        return(READSTAT);
+    if (cnt < 0)
+    {
+        format_error = TRUE;
+        return(READSTAT);
+    }
 
-    for (i = 0; i < cnt; i++) 
+    for (i = 0; i < cnt && !READSTAT; i++)
     {
         l = new_item(sizeof(THING));
 
@@ -1461,9 +1472,8 @@ rs_read_object_reference(FILE *inf, THING *list, THING **item)
     if (read_error || format_error)
         return(READSTAT);
 
-    rs_read_int(inf, &i);
-
-    *item = get_list_item(list,i);
+    if (rs_read_int(inf, &i) == 0)
+        *item = get_list_item(list,i);
             
     return(READSTAT);
 }
@@ -1643,8 +1653,8 @@ rs_read_thing(FILE *inf, THING *t)
         the current location of what we are chasing.
     */
             
-    rs_read_int(inf, &listid);
-    rs_read_int(inf, &index);
+    if (rs_read_int(inf, &listid) != 0 || rs_read_int(inf, &index) != 0)
+        return(READSTAT);
     t->_t._t_reserved = -1;
 
     if (listid == 0) /* hero or NULL */
@@ -1673,6 +1683,11 @@ rs_read_thing(FILE *inf, THING *t)
     }
     else if (listid == 3) /* gold */
     {
+        if (index < 0 || index >= MAXROOMS)
+        {
+            format_error = TRUE;
+            return(READSTAT);
+        }
         t->_t._t_dest = &rooms[index].r_gold;
     }
     else
@@ -1738,11 +1753,15 @@ rs_read_thing_list(FILE *inf, THING **list)
     if (read_error || format_error)
         return(READSTAT);
 
-    rs_read_marker(inf, RSID_MONSTERLIST);
+    if (rs_read_marker(inf, RSID_MONSTERLIST) != 0 || rs_read_int(inf, &cnt) != 0)
+        return(READSTAT);
+    if (cnt < 0)
+    {
+        format_error = TRUE;
+        return(READSTAT);
+    }
 
-    rs_read_int(inf, &cnt);
-
-    for (i = 0; i < cnt; i++) 
+    for (i = 0; i < cnt && !READSTAT; i++)
     {
         l = new_item();
 
@@ -2101,8 +2120,9 @@ rs_restore_file(FILE *inf)
     rs_read_object_reference(inf, player.t_pack, &l_last_pick);
     rs_read_object_reference(inf, player.t_pack, &last_pick);
 
-    rs_read_object_list(inf, &lvl_obj);                 
-    rs_read_thing_list(inf, &mlist);                  
+    if (rs_read_object_list(inf, &lvl_obj) != 0 ||
+        rs_read_thing_list(inf, &mlist) != 0)
+        return(READSTAT);
     rs_fix_thing(&player);
     rs_fix_thing_list(mlist);
 

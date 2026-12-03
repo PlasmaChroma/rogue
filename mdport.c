@@ -293,7 +293,8 @@ md_raw_standout()
     if (md_standout_mode == 0)
     {
         hStdout = GetStdHandle(STD_OUTPUT_HANDLE); 
-        GetConsoleScreenBufferInfo(hStdout, &csbiInfo);
+        if (!GetConsoleScreenBufferInfo(hStdout, &csbiInfo))
+            return;
         fgattr = (csbiInfo.wAttributes & 0xF);
         bgattr = (csbiInfo.wAttributes & 0xF0);
         SetConsoleTextAttribute(hStdout,(fgattr << 4) | (bgattr >> 4));
@@ -316,7 +317,8 @@ md_raw_standend()
     if (md_standout_mode == 1)
     {
         hStdout = GetStdHandle(STD_OUTPUT_HANDLE); 
-        GetConsoleScreenBufferInfo(hStdout, &csbiInfo);
+        if (!GetConsoleScreenBufferInfo(hStdout, &csbiInfo))
+            return;
         fgattr = (csbiInfo.wAttributes & 0xF);
         bgattr = (csbiInfo.wAttributes & 0xF0);
         SetConsoleTextAttribute(hStdout,(fgattr << 4) | (bgattr >> 4));
@@ -583,6 +585,17 @@ md_shellescape()
 #endif
     }
     return(ret_status);
+#elif defined(ROGUE_WIN_SCREEN)
+    STARTUPINFOA startup = {0};
+    PROCESS_INFORMATION process;
+    startup.cb = sizeof(startup);
+    if (!CreateProcessA(md_getshell(), NULL, NULL, NULL, FALSE,
+                        CREATE_NEW_CONSOLE, NULL, NULL, &startup, &process))
+        return -1;
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    CloseHandle(process.hProcess);
+    return 0;
 #elif defined(HAVE__SPAWNL) 
     return((int)_spawnl(_P_WAIT,md_getshell(),"shell",NULL,0));
 #elif defined(HAVE_SPAWNL)

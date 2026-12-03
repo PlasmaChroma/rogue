@@ -19,6 +19,7 @@
 #include <ctype.h>
 #include <fcntl.h>
 #include <curses.h>
+#include "console.h"
 #include "rogue.h"
 #include "score.h"
 
@@ -76,7 +77,7 @@ score(int amount, int flags, char monst)
         refresh();
         wgetnstr(stdscr,prbuf,80);
  	endwin();
-        printf("\n");
+        rogue_printf("\n");
         resetltchars();
 	/*
 	 * free up space to "guarantee" there is space for the top_ten
@@ -158,23 +159,23 @@ score(int amount, int flags, char monst)
      * Print the list
      */
     if (flags != -1)
-	putchar('\n');
-    printf("Top %s %s:\n", Numname, allscore ? "Scores" : "Rogueists");
-    printf("   Score Name\n");
+	rogue_putchar('\n');
+    rogue_printf("Top %s %s:\n", Numname, allscore ? "Scores" : "Rogueists");
+    rogue_printf("   Score Name\n");
     for (scp = top_ten; scp < endp; scp++)
     {
 	if (scp->sc_score) {
 	    if (sc2 == scp)
             md_raw_standout();
-	    printf("%2d %5d %s: %s on level %d", (int) (scp - top_ten + 1),
+	    rogue_printf("%2d %5d %s: %s on level %d", (int) (scp - top_ten + 1),
 		scp->sc_score, scp->sc_name, reason[scp->sc_flags],
 		scp->sc_level);
 	    if (scp->sc_flags == 0 || scp->sc_flags == 3)
-		printf(" by %s", killname((char) scp->sc_monster, TRUE));
+		rogue_printf(" by %s", killname((char) scp->sc_monster, TRUE));
 #ifdef MASTER
 	    if (prflags == 1)
 	    {
-	    printf(" (%s)", md_getrealname(scp->sc_uid));
+	    rogue_printf(" (%s)", md_getrealname(scp->sc_uid));
 	    }
 	    else if (prflags == 2)
 	    {
@@ -196,10 +197,10 @@ score(int amount, int flags, char monst)
 	    }
 	    else
 #endif /* MASTER */
-                printf(".");
+                rogue_printf(".");
 	    if (sc2 == scp)
 		    md_raw_standend();
-            putchar('\n');
+            rogue_putchar('\n');
 	}
 	else
 	    break;
@@ -217,6 +218,9 @@ score(int amount, int flags, char monst)
 	    signal(SIGINT, fp);
 	}
     }
+#ifdef ROGUE_WIN_SCREEN
+    rogue_console_prompt(" High scores   |   Press any key to close");
+#endif
 }
 
 /*
@@ -268,9 +272,11 @@ death(char monst)
     move(LINES - 1, 0);
     refresh();
     score(purse, amulet ? 3 : 0, monst);
-    printf("[Press return to continue]");
+#ifndef ROGUE_WIN_SCREEN
+    rogue_printf("[Press return to continue]");
     fflush(stdout);
     (void) fgets(prbuf,10,stdin);
+#endif
     my_exit(0);
 }
 

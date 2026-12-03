@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <string.h>
 #include <curses.h>
+#include "console.h"
 #include "rogue.h"
 #include "score.h"
 
@@ -105,7 +106,7 @@ gotfile:
 	}
 	strcpy(file_name, buf);
 	if ((savef = fopen(file_name, "w")) == NULL)
-	    msg(strerror(errno));
+	    msg("%s", strerror(errno));
     } while (savef == NULL);
 
     save_file(savef);
@@ -139,9 +140,9 @@ auto_save(int sig)
 void
 save_file(FILE *savef)
 {
-    char buf[80];
+    char buf[80] = {0};
     mvcur(0, COLS - 1, LINES - 1, 0); 
-    putchar('\n');
+    rogue_putchar('\n');
     endwin();
     resetltchars();
     md_chmod(file_name, 0400);
@@ -163,97 +164,109 @@ bool
 restore(char *file, char **envp)
 {
     FILE *inf;
-    int syml;
     extern char **environ;
-    auto char buf[MAXSTR];
-    auto STAT sbuf2;
+    char buf[MAXSTR];
+    char path[MAXSTR];
+    STAT sbuf2;
     int lines, cols;
+    bool screen_started = FALSE;
+    size_t version_size = strlen(version) + 1;
 
     if (strcmp(file, "-r") == 0)
 	file = file_name;
 
-	md_tstphold();
+    md_tstphold();
 
-	if ((inf = fopen(file,"r")) == NULL)
+    if (strlen(file) >= MAXSTR)
     {
+	rogue_printf("Save file path is too long.\n");
+	md_tstpresume();
+	return FALSE;
+    }
+    strcpy(path, file);
+    file = path;
+    inf = fopen(file, "rb");
+    if (inf == NULL)
+    {
+#ifdef ROGUE_WIN_SCREEN
+	rogue_printf("%s: %s\n", file, strerror(errno));
+#else
 	perror(file);
+#endif
+	md_tstpresume();
 	return FALSE;
     }
-    stat(file, &sbuf2);
-    syml = is_symlink(file);
 
-    fflush(stdout);
-    encread(buf, (unsigned) strlen(version) + 1, inf);
-    if (strcmp(buf, version) != 0)
+#ifdef MASTER
+    if (!wizard)
+#endif
+	if (stat(file, &sbuf2) != 0 || sbuf2.st_nlink != 1 || is_symlink(file))
+	{
+	    rogue_printf("Cannot restore from a missing or linked file.\n");
+	    goto bad_save;
+	}
+
+    if (encread(buf, version_size, inf) != version_size)
+	goto incomplete;
+    if (memcmp(buf, version, version_size) != 0)
     {
-	printf("Sorry, saved game is out of date.\n");
-	return FALSE;
+	rogue_printf("Sorry, saved game is out of date.\n");
+	goto bad_save;
     }
-    encread(buf,80,inf);
-    sscanf(buf,"%d x %d\n", &lines, &cols);
+    if (encread(buf, 80, inf) != 80)
+	goto incomplete;
+    buf[80] = '\0';
+    if (sscanf(buf, "%9d x %9d", &lines, &cols) != 2 || lines <= 0 || cols <= 0)
+	goto incomplete;
 
-    initscr();                          /* Start up cursor package */
+    initscr();
+    screen_started = TRUE;
     keypad(stdscr, 1);
 
     if (lines > LINES)
     {
-        endwin();
-        printf("Sorry, original game was played on a screen with %d lines.\n",lines);
-        printf("Current screen only has %d lines. Unable to restore game\n",LINES);
-        return(FALSE);
+        rogue_printf("Sorry, original game was played on a screen with %d lines.\n",lines);
+        rogue_printf("Current screen only has %d lines. Unable to restore game\n",LINES);
+        goto bad_save;
     }
     if (cols > COLS)
     {
-        endwin();
-        printf("Sorry, original game was played on a screen with %d columns.\n",cols);
-        printf("Current screen only has %d columns. Unable to restore game\n",COLS);
-        return(FALSE);
+        rogue_printf("Sorry, original game was played on a screen with %d columns.\n",cols);
+        rogue_printf("Current screen only has %d columns. Unable to restore game\n",COLS);
+        goto bad_save;
     }
 
     hw = newwin(LINES, COLS, 0, 0);
     setup();
 
-    rs_restore_file(inf);
-    /*
-     * we do not close the file so that we will have a hold of the
-     * inode for as long as possible
-     */
-
-    if (
-#ifdef MASTER
-	!wizard &&
-#endif
-        md_unlink_open_file(file, inf) < 0)
-    {
-	printf("Cannot unlink file\n");
-	return FALSE;
-    }
-    mpos = 0;
-/*    printw(0, 0, "%s: %s", file, ctime(&sbuf2.st_mtime)); */
-/*
-    printw("%s: %s", file, ctime(&sbuf2.st_mtime));
-*/
-    clearok(stdscr,TRUE);
-    /*
-     * defeat multiple restarting from the same place
-     */
-#ifdef MASTER
-    if (!wizard)
-#endif
-	if (sbuf2.st_nlink != 1 || syml)
-	{
-	    endwin();
-	    printf("\nCannot restore from a linked file\n");
-	    return FALSE;
-	}
-
+    if (rs_restore_file(inf) != 0)
+	goto incomplete;
     if (pstats.s_hpt <= 0)
     {
-	endwin();
-	printf("\n\"He's dead, Jim\"\n");
-	return FALSE;
+	rogue_printf("\n\"He's dead, Jim\"\n");
+	goto bad_save;
     }
 
+    /* Consume a valid save immediately before starting play. */
+#ifdef MASTER
+    if (wizard)
+	fclose(inf);
+    else
+#endif
+    {
+	int result = md_unlink_open_file(file, inf);
+#ifndef _WIN32
+	fclose(inf);
+#endif
+	inf = NULL;
+	if (result < 0)
+	{
+	    rogue_printf("Cannot unlink file\n");
+	    goto bad_save;
+	}
+    }
+    mpos = 0;
+    clearok(stdscr, TRUE);
 	md_tstpresume();
 
     environ = envp;
@@ -264,6 +277,19 @@ restore(char *file, char **envp)
     playit();
     /*NOTREACHED*/
     return(0);
+
+incomplete:
+    rogue_printf("Saved game is incomplete or invalid.\n");
+bad_save:
+    if (inf != NULL)
+	fclose(inf);
+    if (screen_started)
+    {
+	endwin();
+	resetltchars();
+    }
+    md_tstpresume();
+    return FALSE;
 }
 
 /*
@@ -313,8 +339,8 @@ encread(char *start, size_t size, FILE *inf)
 
     fb = 0;
 
-    if ((read_size = fread(start,1,size,inf)) == 0 || read_size == -1)
-	return(read_size);
+    read_size = fread(start, 1, size, inf);
+    size = read_size;
 
     e1 = encstr;
     e2 = statlist;

@@ -193,15 +193,22 @@ Install Visual Studio 2022 with **Desktop development with C++** and CMake.
 From PowerShell in the repository:
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
-.\build\Release\rogue.exe
+.\build.ps1
+.\build.ps1 -Run
 ```
 
-The game opens a resizable window with an 80×24 grid. Use the arrow keys or
-Rogue's letter commands to move and press `?` for help. The console displays
-scores and supports the shell command. Run from a writable directory for
-the local scoreboard (`rogue.scr`).
+Use `-Run` to launch the game after a successful build, or
+`-Configuration Debug` to build with debug symbols. The executable is
+written to `build\Release\rogue.exe` by default.
+
+The game opens a single resizable window with an 80×24 grid. Use the arrow
+keys or Rogue's letter commands to move and press `?` for help. Press the
+backtick key to open the current session's message history. System messages
+are marked `[SYSTEM]`. Use Up/Down or
+Page Up/Page Down to scroll, Home/End to jump, and backtick or Esc to return
+to the dungeon. The `-s` option displays high scores in the game window.
+The in-game `!` command still opens a separate command shell on demand.
+Run from a writable directory for the local scoreboard (`rogue.scr`).
 
 The Windows build uses the Windows SDK and needs no third-party rendering
 library. [screen.c](windows/screen.c) implements the subset of curses used by

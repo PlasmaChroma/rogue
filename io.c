@@ -9,6 +9,9 @@
 #include <ctype.h>
 #include <string.h>
 #include "rogue.h"
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 
 /*
  * msg:
@@ -16,7 +19,7 @@
  */
 #define MAXMSG	(NUMCOLS - sizeof "--More--")
 
-static char msgbuf[2*MAXMSG+1];
+static char msgbuf[MAXMSG+1];
 static int newpos = 0;
 
 /* VARARGS1 */
@@ -83,7 +86,6 @@ endmsg()
 	    while ((ch = readchar()) != ' ')
 		if (ch == ESCAPE)
 		{
-		    msgbuf[0] = '\0';
 		    mpos = 0;
 		    newpos = 0;
 		    msgbuf[0] = '\0';
@@ -95,8 +97,11 @@ endmsg()
      * All messages should start with uppercase, except ones that
      * start with a pack addressing character
      */
-    if (islower(msgbuf[0]) && !lower_msg && msgbuf[1] != ')')
-	msgbuf[0] = (char) toupper(msgbuf[0]);
+    if (islower((unsigned char)msgbuf[0]) && !lower_msg && msgbuf[1] != ')')
+	msgbuf[0] = (char) toupper((unsigned char)msgbuf[0]);
+#ifdef ROGUE_WIN_SCREEN
+    rogue_record_message(msgbuf);
+#endif
     mvaddstr(0, 0, msgbuf);
     clrtoeol();
     mpos = newpos;
@@ -113,16 +118,28 @@ endmsg()
 void
 doadd(char *fmt, va_list args)
 {
-    static char buf[MAXSTR];
+    char buf[MAXSTR];
+    int length = vsnprintf(buf, sizeof(buf), fmt, args);
+    if (length < 0)
+        return;
+    if (length >= (int)sizeof(buf))
+        length = sizeof(buf) - 1;
 
-    /*
-     * Do the printf into buf
-     */
-    vsprintf(buf, fmt, args);
-    if (strlen(buf) + newpos >= MAXMSG)
-        endmsg(); 
-    strcat(msgbuf, buf);
-    newpos = (int) strlen(msgbuf);
+    if (newpos && length + newpos >= MAXMSG)
+        endmsg();
+
+    for (int offset = 0; offset < length;)
+    {
+        int count = length - offset;
+        if (count > MAXMSG - newpos)
+            count = MAXMSG - newpos;
+        memcpy(msgbuf + newpos, buf + offset, count);
+        newpos += count;
+        msgbuf[newpos] = '\0';
+        offset += count;
+        if (offset < length)
+            endmsg();
+    }
 }
 
 /*

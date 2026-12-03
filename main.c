@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <time.h>
 #include <curses.h>
+#include "console.h"
 #include "rogue.h"
 
 /*
@@ -103,13 +104,18 @@ main(int argc, char **argv, char **envp)
     init_check();			/* check for legal startup */
     if (argc == 2)
 	if (!restore(argv[1], envp))	/* Note: restore will never return */
+	{
+#ifdef ROGUE_WIN_SCREEN
+	    rogue_console_prompt(" Restore failed   |   Press any key to close");
+#endif
 	    my_exit(1);
+	}
 #ifdef MASTER
     if (wizard)
-	printf("Hello %s, welcome to dungeon #%d", whoami, dnum);
+	rogue_printf("Hello %s, welcome to dungeon #%d", whoami, dnum);
     else
 #endif
-	printf("Hello %s, just a moment while I dig the dungeon...", whoami);
+	rogue_printf("Hello %s, just a moment while I dig the dungeon...", whoami);
     fflush(stdout);
 
     initscr();				/* Start up cursor package */
@@ -126,7 +132,7 @@ main(int argc, char **argv, char **envp)
      */
     if (LINES < NUMLINES || COLS < NUMCOLS)
     {
-	printf("\nSorry, the screen must be at least %dx%d\n", NUMLINES, NUMCOLS);
+	rogue_printf("\nSorry, the screen must be at least %dx%d\n", NUMLINES, NUMCOLS);
 	endwin();
 	my_exit(1);
     }
@@ -342,7 +348,7 @@ leave(int sig)
 	endwin();
     }
 
-    putchar('\n');
+    rogue_putchar('\n');
     my_exit(0);
 }
 
@@ -361,7 +367,7 @@ shell()
     refresh();
     endwin();
     resetltchars();
-    putchar('\n');
+    rogue_putchar('\n');
     in_shell = TRUE;
     after = FALSE;
     fflush(stdout);
@@ -370,14 +376,20 @@ shell()
      */
     md_shellescape();
 
-    printf("\n[Press return to continue]");
+#ifndef ROGUE_WIN_SCREEN
+    rogue_printf("\n[Press return to continue]");
     fflush(stdout);
+#endif
     noecho();
     raw();
     keypad(stdscr,1);
     playltchars();
     in_shell = FALSE;
+#ifdef ROGUE_WIN_SCREEN
+    refresh();
+#else
     wait_for('\n');
+#endif
     clearok(stdscr, TRUE);
 }
 

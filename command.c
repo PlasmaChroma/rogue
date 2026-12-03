@@ -284,7 +284,12 @@ over:
 		    else
 			after = FALSE;
 		when 'D': after = FALSE; discovered();
-		when CTRL('P'): after = FALSE; msg(huh);
+		when CTRL('P'):
+		    after = FALSE;
+		    if (*huh)
+			msg("%s", huh);
+		    else
+			msg("");
 		when CTRL('R'):
 		    after = FALSE;
 		    clearok(curscr,TRUE);
