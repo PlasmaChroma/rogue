@@ -74,7 +74,7 @@ const char *unctrl(chtype ch);
 #define noecho() ((void)0)
 #define raw() halfdelay(0)
 #define nocbreak() halfdelay(0)
-#define baudrate() 9600
+static __inline int baudrate(void) { return 9600; }
 #define mvcur(oldy,oldx,y,x) wmove(curscr,y,x)
 #define erasechar() 8
 #define killchar() 21

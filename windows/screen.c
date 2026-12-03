@@ -248,7 +248,7 @@ static int has_status_line(void)
 {
     static const char label[] = "Level:";
     for (size_t col = 0; col < sizeof(label) - 1; ++col)
-        if ((*cell_at(curscr, STATLINE, (int)col) & A_CHARTEXT) != label[col])
+        if ((*cell_at(curscr, STATLINE, (int)col) & A_CHARTEXT) != (chtype)label[col])
             return 0;
     return 1;
 }

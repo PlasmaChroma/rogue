@@ -164,13 +164,13 @@ doadd(char *fmt, va_list args)
 
     for (int offset = 0; offset < length;)
     {
-        int count = length - offset;
-        if (count > limit - newpos)
-            count = limit - newpos;
-        memcpy(msgbuf + newpos, buf + offset, count);
-        newpos += count;
+        int chunk = length - offset;
+        if (chunk > limit - newpos)
+            chunk = limit - newpos;
+        memcpy(msgbuf + newpos, buf + offset, chunk);
+        newpos += chunk;
         msgbuf[newpos] = '\0';
-        offset += count;
+        offset += chunk;
         if (offset < length)
             endmsg();
     }

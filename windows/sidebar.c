@@ -337,7 +337,7 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
         RECT name = line;
         name.left += 2 * grid.width + grid.width / 2;
         RECT badge = line;
-        SIZE badge_size;
+        SIZE badge_size = {0, 0};
         int show_tab = item->slot == current_view->status.swap_weapon &&
             GetTextExtentPoint32A(dc, "[Tab]", 5, &badge_size);
         if (show_tab) {

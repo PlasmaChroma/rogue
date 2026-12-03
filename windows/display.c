@@ -488,9 +488,9 @@ static void paint(HWND hwnd)
     struct grid_layout grid = grid_layout(client);
     int width = grid.width, height = grid.height;
     int left = grid.left, top = grid.top;
-    HBRUSH brush = CreateSolidBrush(background);
-    FillRect(dc, &client, brush);
-    DeleteObject(brush);
+    HBRUSH fill = CreateSolidBrush(background);
+    FillRect(dc, &client, fill);
+    DeleteObject(fill);
 
     // A positive GDI height includes the font's internal leading.
     HFONT font = CreateFontW(height - 4, width, 0, 0, FW_NORMAL, FALSE, FALSE,
@@ -685,6 +685,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
                                  inventory_at(grid, view.mouse) != previous_item))
             InvalidateRect(hwnd, NULL, FALSE);
         return 0;
+    }
     case WM_LBUTTONUP: {
         POINT point = {GET_X_LPARAM(data), GET_Y_LPARAM(data)};
         if (text_mouse_active() || text_down) {
@@ -700,7 +701,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
         if (pending_key == ERR)
             click_inventory(hwnd, point);
         return 0;
-    }
     }
     case WM_LBUTTONDOWN:
         if (text_mouse_active()) {

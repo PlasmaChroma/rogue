@@ -23,6 +23,12 @@ target_include_directories(rogue PRIVATE windows sound)
 target_compile_definitions(rogue PRIVATE ROGUE_WIN_SCREEN ROGUE_SOUND _CRT_SECURE_NO_WARNINGS
     ALLSCORES SCOREFILE="rogue.scr" LOCKFILE="rogue.lck")
 target_link_libraries(rogue PRIVATE user32 gdi32 advapi32 shfolder ws2_32 winmm comdlg32)
+if(MSVC)
+    target_compile_options(rogue PRIVATE /W4)
+    # The original save code names its parameters after the globals they
+    # save (count, d_list, places): that's on purpose there.
+    set_source_files_properties(state.c PROPERTIES COMPILE_OPTIONS /wd4459)
+endif()
 
 # Sounds live in a "sounds" folder beside rogue.exe: the CC0 Kenney set,
 # plus generated placeholders for every event Kenney doesn't cover.

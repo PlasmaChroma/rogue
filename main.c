@@ -182,8 +182,7 @@ main(int argc, char **argv, char **envp)
     start_daemon(doctor, 0, AFTER);
     fuse(swander, 0, WANDERTIME, AFTER);
     start_daemon(stomach, 0, AFTER);
-    playit();
-    return(0);
+    playit();                           /* never returns */
 }
 
 /*

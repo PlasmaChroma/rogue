@@ -100,12 +100,14 @@ static void set_search_limit(const char *value, size_t length)
 
 static void put_search_limit(void *unused)
 {
+    (void)unused;
     wprintw(hw, "%d", max_autosearch);
 }
 
 static int get_search_limit(void *unused, WINDOW *win)
 {
     char value[MAXSTR] = "";
+    (void)unused;
     int result = get_str(value, win);
     if (result == NORM)
         set_search_limit(value, strlen(value));
@@ -592,13 +594,13 @@ static char
 option_mouse()
 {
     OPTION *hit = NULL;
-    int row, col, down, wheel, oy, ox, hover = -1, id, click, release, index;
+    int row, col, down, wheel, oy, ox, hover = -1, id, click, released, index;
     char key = 0;
 
     getyx(hw, oy, ox);
     rogue_text_mouse(&row, &col, &down, &wheel);
     click = down && !opt_was_down;
-    release = !down && opt_was_down;
+    released = !down && opt_was_down;
     opt_was_down = down;
     if (row >= 0 && row < (int) NUM_OPTS && col >= 0 && col <= opt_line_end(&optlist[row]) + 1)
 	hit = &optlist[row];
@@ -632,10 +634,10 @@ option_mouse()
 	mdepth_next();
 	opt_redraw_value(hit);
     }
-    else if (hit != NULL && release && opt_press_row == index && opt_is_text(hit)
+    else if (hit != NULL && released && opt_press_row == index && opt_is_text(hit)
 	     && !(opt_editing && index == opt_current))
 	key = '\n', opt_jump = index;
-    if (release)
+    if (released)
 	opt_press_row = -1;
 
     /* slider hover hint, then the highlight band (the selected line
