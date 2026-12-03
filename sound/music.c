@@ -50,7 +50,10 @@ typedef struct {
     float delay;                /* drum: seconds after the step it sounds */
 } music_note;
 
-enum { MCTL_CUTOFF };           /* controls: pad filter cutoff, Hz */
+enum {                          /* controls */
+    MCTL_CUTOFF,                /* pad filter cutoff, Hz */
+    MCTL_HEAT                   /* how far into the fight music, 0..1 */
+};
 
 typedef struct {
     void (*reset)(void);
@@ -61,7 +64,8 @@ typedef struct {
     void (*render)(float *out, float *wet, int frames);
 } music_instrument;
 
-static music_instrument pad_inst, struck_inst, bowl_inst, drone_inst, drum_inst;  /* defined below */
+static music_instrument pad_inst, struck_inst, bowl_inst, drone_inst, drum_inst,
+                        shaker_inst;    /* defined below */
 
 /* a singing bowl and mallet for bowl_inst's notes: VBOWL_* and VMALLET_* */
 #define BOWL(bowl, mallet) ((bowl) + 2 * (mallet))
@@ -107,6 +111,12 @@ typedef struct {
      */
     const char *drums, *drum_fill;
     float       drum_hz, drum_level;
+    /*
+     * In a fight (see Fight music): the drum's busier bar and fill, and a
+     * shaker on sixteenths, 'X' accented, 'x' soft, '.' a rest.
+     */
+    const char *fight_drums, *fight_fill, *shaker;
+    float       shaker_level;
 } mood_info;
 
 /*
@@ -119,19 +129,23 @@ static const mood_info moods[4] = {
     { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
       MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
       { 0, 3, 4, 6, 2 }, 5, 2, 0.35f, BOWL(VBOWL_METAL, VMALLET_WOOD), VBOWL_METAL,
-      1400, 0.10f, 0.16f, 0.82f, "B.gtS.T.B.t.S.gt", "tTSS", 196, 0.55f },
+      1400, 0.10f, 0.16f, 0.82f, "B.gtS.T.B.t.S.gt", "tTSS", 196, 0.55f,
+      "B.tTSgTtB.tTS.TS", "TSTS", "xxXxxxXxxxXxxxXx", 0.30f },
     { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
       MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
       { 0, 5, 3, 4, 6 }, 5, 2, 0.30f, BOWL(VBOWL_METAL, VMALLET_SUEDE), VBOWL_METAL,
-      1000, 0.12f, 0.18f, 0.85f, "B..t..T.B..g.TT.", "t.TS", 165, 0.50f },
+      1000, 0.12f, 0.18f, 0.85f, "B..t..T.B..g.TT.", "t.TS", 165, 0.50f,
+      "B.gtS.TgB.gtS.TT", "tTSS", "x.Xxx.Xxx.Xxx.Xx", 0.28f },
     { 40, phrygian, 52, 0.18f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
       BOWL(VBOWL_CRYSTAL, VMALLET_SUEDE), 2500, 2.5f, 0.5f, 0.50f, 0.40f,
       { 0, 1, 0, 6 },    4, 4, 0.25f, BOWL(VBOWL_CRYSTAL, VMALLET_WOOD), VBOWL_CRYSTAL,
-      700, 0.13f, 0.20f, 0.88f,  "B.....g.Bb....T.", "..tT", 131, 0.55f },
+      700, 0.13f, 0.20f, 0.88f,  "B.....g.Bb....T.", "..tT", 131, 0.55f,
+      "B..tS.T.Bb.tS.Tt", "tTTS", "x.X.x.X.x.X.x.X.", 0.26f },
     { 36, locrian,  44, 0.08f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
       BOWL(VBOWL_METAL, VMALLET_WOOD), 1200, 4.0f, 0.6f, 0.50f, 0.45f,
       { 0, 1, 4 },       3, 4, 0.35f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
-      450, 0.14f, 0.22f, 0.90f,  "Bb......B.......", NULL,      98, 0.60f },
+      450, 0.14f, 0.22f, 0.90f,  "Bb......B.......", NULL,      98, 0.60f,
+      "Bb..S.t.Bb.tS.T.", "ttTS", "..X.x.X...X.x.X.", 0.25f },
 };
 
 /* ------------------------------------------------------------------ */
@@ -145,8 +159,15 @@ static long   step_frames, step_pos;
 static int    step, bar;
 static dsp_reverb reverb;
 
+/* the fight music (see Fight music) */
+static int    fight_target;             /* the game says there's a fight */
+static int    fight_live;               /* the fight parts are playing */
+static int    fight_bars;               /* bars since they started */
+static float  heat;                     /* 0..1, follows fight_live slowly */
+static float  beat_pump;                /* 1 on each beat, the pad ducks under it */
+
 static const music_instrument *const instruments[] = {
-    &pad_inst, &struck_inst, &bowl_inst, &drone_inst, &drum_inst
+    &pad_inst, &struck_inst, &bowl_inst, &drone_inst, &drum_inst, &shaker_inst
 };
 #define N_INSTRUMENTS ((int)(sizeof instruments / sizeof instruments[0]))
 
@@ -211,6 +232,7 @@ typedef struct {
 
 static pad_slot pads[PAD_SLOTS];
 static float    pad_lfo, drone_lfo, pad_cut = 1000;
+static float    pad_heat, pad_duck;     /* the fight: drive and pump */
 
 static void
 pad_reset(void)
@@ -271,6 +293,8 @@ pad_control(int ctl, float value)
 {
     if (ctl == MCTL_CUTOFF)
         pad_cut = value;
+    else if (ctl == MCTL_HEAT)
+        pad_heat = value;
 }
 
 /* the step of a band-limited saw at a wrap (polyBLEP) */
@@ -327,14 +351,23 @@ svf_lp(const svf_coef *c, float *s1, float *s2, float x)
     return v2;
 }
 
+/*
+ * In a fight the pad runs hotter: more drive, a brighter and more
+ * resonant filter, a little louder, and it ducks under every beat and
+ * swells back (a pump), so it pushes with the drums.
+ */
 static void
 pad_render(float *out, float *wet, int frames)
 {
+    static float pump_dec;
+    float h = pad_heat, chord_drive = 1.8f + 1.6f * h, drone_drive = 2.6f + 1.0f * h;
     svf_coef chord, drone;
     int i, k;
 
+    if (pump_dec == 0)
+        pump_dec = (float)exp(-1.0 / (0.16 * RATE));
     for (i = 0; i < frames; i++) {
-        float dl = 0, dr = 0, dwet = 0;
+        float dl = 0, dr = 0, dwet = 0, g;
 
         pad_lfo += 0.07f / RATE;
         if (pad_lfo >= 1)
@@ -343,8 +376,10 @@ pad_render(float *out, float *wet, int frames)
         if (drone_lfo >= 1)
             drone_lfo -= 1;
         if ((i & 15) == 0) {                    /* filters move slowly */
-            chord = svf_set(pad_cut * 0.75f * (0.8f + 0.2f * (float)sin(2 * PI_F * pad_lfo)), 1.1f);
-            drone = svf_set(pad_cut * 0.45f * (0.6f + 0.4f * (float)sin(2 * PI_F * drone_lfo)), 1.8f);
+            chord = svf_set(pad_cut * 0.75f * (1 + 0.9f * h)
+                            * (0.8f + 0.2f * (float)sin(2 * PI_F * pad_lfo)), 1.1f + 0.5f * h);
+            drone = svf_set(pad_cut * 0.45f * (1 + 0.6f * h)
+                            * (0.6f + 0.4f * (float)sin(2 * PI_F * drone_lfo)), 1.8f + 0.4f * h);
         }
         for (k = 0; k < PAD_SLOTS; k++) {
             pad_slot *p = &pads[k];
@@ -377,10 +412,10 @@ pad_render(float *out, float *wet, int frames)
             b = 2 * p->ph2 - 1 - blep(p->ph2, dt * 0.996f);
             if (p->kind == PAD_DRONE) {
                 c = &drone;
-                drive = 2.6f;
+                drive = drone_drive;
             } else {
                 c = &chord;
-                drive = 1.8f;
+                drive = chord_drive;
             }
             l = grit(drive * (0.7f * a + 0.3f * b)) * 0.6f;
             r = grit(drive * (0.3f * a + 0.7f * b)) * 0.6f;
@@ -390,9 +425,12 @@ pad_render(float *out, float *wet, int frames)
             dr += r;
             dwet += (l + r) * (p->kind == PAD_DRONE ? 0.12f : 0.2f);
         }
-        out[i * 2] += dl;
-        out[i * 2 + 1] += dr;
-        wet[i] += dwet;
+        pad_duck += (beat_pump - pad_duck) * 0.005f;    /* a few ms down */
+        beat_pump *= pump_dec;
+        g = (1 + 0.15f * h) * (1 - 0.5f * h * pad_duck);
+        out[i * 2] += dl * g;
+        out[i * 2 + 1] += dr * g;
+        wet[i] += dwet * g;
     }
 }
 
@@ -521,7 +559,7 @@ static music_instrument struck_inst = {
 
 enum { STROKE_BASS, STROKE_TONE, STROKE_SLAP, STROKE_GHOST };
 
-#define DRUMS      6
+#define DRUMS      8
 #define DRUM_MODES 6                    /* + the body = 7 partials */
 #define DRUM_GAIN  1.10f
 #define DRUM_WET   0.30f
@@ -668,6 +706,94 @@ drum_render(float *out, float *wet, int frames)
 
 static music_instrument drum_inst = {
     drum_reset, drum_play, struck_release, struck_control, drum_render
+};
+
+/* ------------------------------------------------------------------ */
+/* Instrument: shaker                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Seeds in a gourd: a burst of noise, high-passed and then band-passed
+ * around 6-7 kHz, that swells in over a few ms (the seeds fall together)
+ * and dies over `decay`.  It plays only in a fight.  Off to the right,
+ * a little reverb.
+ */
+
+#define SHAKERS     6
+#define SHAKER_GAIN 0.9f
+#define SHAKER_WET  0.15f
+
+typedef struct {
+    int   busy;
+    long  wait;
+    float env, dec, atk, rise, amp, gain_l, gain_r;
+    unsigned long seed;
+    dsp_biquad hp, bp;
+} shaker_voice;
+
+static shaker_voice shakers[SHAKERS];
+
+static void
+shaker_reset(void)
+{
+    memset(shakers, 0, sizeof shakers);
+}
+
+static void
+shaker_play(const music_note *n)
+{
+    shaker_voice *v = &shakers[0];
+    int i;
+
+    for (i = 1; i < SHAKERS; i++)       /* a free voice, else the quietest */
+        if (!shakers[i].busy ? v->busy : v->busy && shakers[i].env < v->env)
+            v = &shakers[i];
+    memset(v, 0, sizeof *v);
+    v->busy = 1;
+    v->wait = (long)(n->delay * RATE);
+    v->env = 1;
+    v->dec = (float)exp(-6.9078 / (n->decay * RATE));
+    v->rise = 1 - (float)exp(-1.0 / (n->hard * RATE));
+    v->amp = n->amp;
+    v->gain_l = (float)sqrt(0.5f - n->pan * 0.5f);
+    v->gain_r = (float)sqrt(0.5f + n->pan * 0.5f);
+    v->seed = 0x9E3779B9UL ^ xrand();
+    dsp_biquad_set(&v->hp, DSP_HIGHPASS, 2500, 0.7f, 0, RATE);
+    dsp_biquad_set(&v->bp, DSP_BANDPASS, n->freq, 1.1f, 0, RATE);
+}
+
+static void
+shaker_render(float *out, float *wet, int frames)
+{
+    int i, k;
+
+    for (k = 0; k < SHAKERS; k++) {
+        shaker_voice *v = &shakers[k];
+        if (!v->busy)
+            continue;
+        for (i = 0; i < frames; i++) {
+            float x, y;
+            if (v->wait > 0) {
+                v->wait--;
+                continue;
+            }
+            v->seed = v->seed * 1664525UL + 1013904223UL;
+            x = (float)((v->seed >> 9) & 0x7FFF) / 16384.0f - 1;
+            v->atk += (1 - v->atk) * v->rise;
+            v->env *= v->dec;
+            y = dsp_biquad_tick(&v->bp, dsp_biquad_tick(&v->hp, x))
+                * v->atk * v->env * v->amp * SHAKER_GAIN;
+            out[i * 2] += y * v->gain_l;
+            out[i * 2 + 1] += y * v->gain_r;
+            wet[i] += y * SHAKER_WET;
+        }
+        if (v->wait <= 0 && v->env < 1e-4f)
+            v->busy = 0;
+    }
+}
+
+static music_instrument shaker_inst = {
+    shaker_reset, shaker_play, struck_release, struck_control, shaker_render
 };
 
 /* ------------------------------------------------------------------ */
@@ -1581,6 +1707,13 @@ melody_step(const mood_info *mi)
     }
 }
 
+/* bars per chord: in a fight they change twice as often */
+static int
+chord_bars(const mood_info *mi)
+{
+    return fight_live ? (mi->bars_per_chord + 1) / 2 : mi->bars_per_chord;
+}
+
 /* a hand stroke on the drum: 'B' 'T' 'S' (soft in lower case) or 'g' */
 static void
 drum_hit(const mood_info *mi, char c, int pos, float delay)
@@ -1596,7 +1729,7 @@ drum_hit(const mood_info *mi, char c, int pos, float delay)
     default:            n.kind = STROKE_GHOST; break;
     }
     vel = c == 'g' ? 1.0f : c >= 'a' ? 0.55f : pos % 4 == 0 ? 1.0f : 0.85f;
-    n.amp = mi->drum_level * vel * (0.88f + 0.24f * frand());
+    n.amp = mi->drum_level * vel * (0.88f + 0.24f * frand()) * (1 + 0.4f * heat);
     n.freq = mi->drum_hz * (0.985f + 0.03f * frand());
     n.pan = (pos & 1 ? 0.12f : -0.18f) + 0.06f * (frand() - 0.5f);    /* two hands */
     n.delay = delay;
@@ -1613,26 +1746,79 @@ drum_step(const mood_info *mi)
 {
     static int fill;
     float sixteenth = step_frames * 0.5f / RATE;
+    const char *bar_part = fight_live ? mi->fight_drums : mi->drums;
+    const char *fill_part = fight_live ? mi->fight_fill : mi->drum_fill;
     int half;
 
-    if (mi->drums == NULL)
+    if (bar_part == NULL)
         return;
     if (step == 0)
-        fill = mi->drum_fill != NULL && (bar + 1) % mi->bars_per_chord == 0
-               && frand() < 0.5f;
+        fill = fill_part != NULL && (bar + 1) % chord_bars(mi) == 0
+               && frand() < (fight_live ? 0.85f : 0.5f);
     for (half = 0; half < 2; half++) {
         int pos = step * 2 + half;
-        char c = fill && pos >= 12 ? mi->drum_fill[pos - 12] : mi->drums[pos];
+        char c = fill && fill_part != NULL && pos >= 12 ? fill_part[pos - 12] : bar_part[pos];
         float delay = 0.002f + 0.006f * frand()
                       + half * sixteenth * (1 + DRUM_SWING);
-        if (c == '.' || (c == 'g' && frand() >= 0.5f))
+        if (c == '.' || (c == 'g' && frand() >= (fight_live ? 0.8f : 0.5f)))
             continue;
-        if (c == 'S' && frand() < 0.2f) {
+        if (c == 'S' && frand() < (fight_live ? 0.3f : 0.2f)) {
             drum_hit(mi, 'g', pos, delay);
             delay += 0.022f;
         }
         drum_hit(mi, c, pos, delay);
     }
+}
+
+/* the shaker's part for this eighth, as loud as the fight has got */
+static void
+shaker_step(const mood_info *mi)
+{
+    float sixteenth = step_frames * 0.5f / RATE;
+    int half;
+
+    if (mi->shaker == NULL || heat < 0.02f)
+        return;
+    for (half = 0; half < 2; half++) {
+        int pos = step * 2 + half;
+        char c = mi->shaker[pos];
+        music_note n;
+        if (c == '.')
+            continue;
+        memset(&n, 0, sizeof n);
+        n.amp = mi->shaker_level * heat * (c == 'X' ? 1.0f : 0.5f) * (0.85f + 0.3f * frand());
+        n.freq = 6500 * (0.92f + 0.16f * frand());
+        n.hard = c == 'X' ? 0.009f : 0.005f;            /* swell, s */
+        n.decay = c == 'X' ? 0.11f : 0.06f;
+        n.pan = 0.35f + 0.1f * (frand() - 0.5f);
+        n.delay = 0.001f + 0.004f * frand() + half * sixteenth * (1 + DRUM_SWING);
+        shaker_inst.play(&n);
+    }
+}
+
+/*
+ * Fight music.  The game says when there's a fight (music_set_fight).
+ * The fight parts come in on the next beat, with a hit to mark it: the
+ * drum's busier bar, louder, with more ghosts, flams and fills, chords
+ * changing twice as often, and `heat` rising over a second or so, which
+ * brings in the shaker and drives and pumps the pad.  When the fight is
+ * over they leave on a bar line (after two bars at least, so a single
+ * blow doesn't flicker it), and the heat dies away over several seconds.
+ */
+static void
+fight_step(const mood_info *mi)
+{
+    if (fight_target && !fight_live && (step & 1) == 0) {
+        fight_live = 1;
+        fight_bars = 0;
+        drum_hit(mi, 'B', step * 2, 0.002f);
+        drum_hit(mi, 'S', step * 2, 0.004f);
+    } else if (!fight_target && fight_live && step == 0 && fight_bars >= 2)
+        fight_live = 0;
+    if (step == 0 && fight_live)
+        fight_bars++;
+    if ((step & 1) == 0)
+        beat_pump = 1;
 }
 
 static void
@@ -1659,7 +1845,7 @@ on_step(void)
             new_form(1);                    /* open with an interlude */
             step_frames = (long)(RATE * 60 / moods[mood].bpm / 2);
             new_chord(&moods[mood], 1);
-        } else if (mood >= 0 && bar % moods[mood].bars_per_chord == 0)
+        } else if (mood >= 0 && bar % chord_bars(&moods[mood]) == 0)
             new_chord(&moods[mood], 0);
         if (mood >= 0 && frand() < moods[mood].bell_prob) {
             mi = &moods[mood];
@@ -1669,7 +1855,9 @@ on_step(void)
         }
     }
     if (mood >= 0) {
+        fight_step(&moods[mood]);
         drum_step(&moods[mood]);
+        shaker_step(&moods[mood]);
         melody_step(&moods[mood]);
     }
 }
@@ -1696,6 +1884,8 @@ music_reset(unsigned long seed)
     phrase_on = 0;
     form_n = form_pos = 0;
     rest_left = 0;
+    fight_target = fight_live = fight_bars = 0;
+    heat = beat_pump = 0;
     memset(echoes, 0, sizeof echoes);
     {
         int k;
@@ -1725,6 +1915,12 @@ void
 music_set_mood(int m)
 {
     pending = m < -1 ? -1 : m > 3 ? 3 : m;
+}
+
+void
+music_set_fight(int on)
+{
+    fight_target = on != 0;
 }
 
 /* sub-block size: notes still start on the exact frame of their step */
@@ -1760,8 +1956,14 @@ music_render(float *dry, float *send, int frames)
             n = BLOCK;
         memset(out, 0, (size_t)n * 2 * sizeof(float));
         memset(wet, 0, (size_t)n * sizeof(float));
+        /* the heat: up over about 1.2 s, down over about 8 */
+        if (fight_live && mood >= 0)
+            heat = heat + n / (RATE * 1.2f) > 1 ? 1 : heat + n / (RATE * 1.2f);
+        else
+            heat = heat - n / (RATE * 8.0f) < 0 ? 0 : heat - n / (RATE * 8.0f);
         for (k = 0; k < N_INSTRUMENTS; k++) {
             instruments[k]->control(MCTL_CUTOFF, mi->pad_cut);
+            instruments[k]->control(MCTL_HEAT, heat);
             instruments[k]->render(out, wet, n);
         }
         reverb.feedback = mi->reverb_fb;

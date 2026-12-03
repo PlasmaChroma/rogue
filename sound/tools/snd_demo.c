@@ -175,6 +175,7 @@ render_session(const char *dir, const char *path)
             snd_play(SND_MONSTER_MISS);
             snd_arm_strike(SND_BODY_PLATE, 1300, 0.28f, 1150, 0.65f);
             snd_play(SND_MONSTER_HIT);
+            snd_threat(1);                  /* a turn, the monster in sight */
             render_for(1.2);
             /* live strikes: a blade on a shield, a club on a hide */
             snd_strike(SND_BODY_PLATE, 420.0f + 60.0f * i, 0.6f, 5000, 0.5f, -30);
@@ -184,7 +185,10 @@ render_session(const char *dir, const char *path)
         }
         snd_play(SND_MONSTER_DIE);
         snd_play(SND_GOLD);
-        render_for(8);
+        for (i = 0; i < 8; i++) {           /* turns with nothing in sight */
+            snd_threat(0);
+            render_for(1);
+        }
         sprintf(name, "depth %d", depths[d]);
         print_levels(name, &render_lv);
     }

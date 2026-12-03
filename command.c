@@ -483,6 +483,7 @@ over:
     }
     do_daemons(AFTER);
     do_fuses(AFTER);
+    THREAT();				/* the fight music: monsters in sight? */
     if (ISRING(LEFT, R_SEARCH))
 	search();
     else if (ISRING(LEFT, R_TELEPORT) && rnd(50) == 0)

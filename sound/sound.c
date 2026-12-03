@@ -174,6 +174,15 @@ is_combat(snd_event ev)
     return ev >= SND_PLAYER_HIT && ev <= SND_MISSILE_MISS;
 }
 
+/*
+ * The fight music: a combat sound starts it, and it holds while monsters
+ * are in sight.  It ends once none are, and none has been in a fight for
+ * FIGHT_GRACE turns: one hit by something unseen keeps it a moment.
+ */
+#define FIGHT_GRACE 3
+static long fight_turn, fight_last = -1000;     /* in turns (snd_threat calls) */
+static int  fight_on;
+
 /* events that land a blow, and so can carry an armed strike */
 static int
 is_blow(snd_event ev)
@@ -657,6 +666,8 @@ load_all(const char *dir)
         nkinds[k] = load_set_dirs(dirs, ndirs, kind_names[k], kinds[k]);
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
+    fight_on = 0;
+    fight_last = fight_turn - 1000;
     combat_next = 0;
     pending_strike.armed = 0;
     mix_reset();
@@ -769,6 +780,15 @@ snd_play(snd_event ev)
     strike = pending_strike.armed && is_blow(ev) &&
              now - pending_strike.at <= ARM_TIMEOUT_MS;
     pending_strike.armed = 0;
+    if (is_combat(ev)) {
+        fight_last = fight_turn;
+        if (!fight_on) {
+            fight_on = 1;
+            lock();
+            music_set_fight(1);
+            unlock();
+        }
+    }
     if (nvariants[ev] == 0 && !strike)
         return;
     if (is_combat(ev)) {
@@ -1106,6 +1126,20 @@ int
 snd_get_music_volume(void)
 {
     return music_volume;
+}
+
+void
+snd_threat(int monsters_in_sight)
+{
+    if (!running)
+        return;
+    fight_turn++;
+    if (fight_on && monsters_in_sight <= 0 && fight_turn - fight_last > FIGHT_GRACE) {
+        fight_on = 0;
+        lock();
+        music_set_fight(0);
+        unlock();
+    }
 }
 
 void

@@ -278,6 +278,25 @@ see_monst(THING *mp)
     return ((bool)!(mp->t_room->r_flags & ISDARK));
 }
 
+#ifdef ROGUE_SOUND
+/*
+ * monsters_in_sight:
+ *	How many monsters the hero can see, not counting a mimic still
+ *	posing as something else.  The fight music holds while it's above 0.
+ */
+int
+monsters_in_sight(void)
+{
+    THING *tp;
+    int n = 0;
+
+    for (tp = mlist; tp != NULL; tp = next(tp))
+	if (tp->t_disguise == tp->t_type && see_monst(tp))
+	    n++;
+    return n;
+}
+#endif
+
 /*
  * runto:
  *	Set a monster running after the hero.

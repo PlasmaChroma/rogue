@@ -168,6 +168,7 @@ snd_strike(SND_BODY_PLATE, 440, 0.6f, 5000, 0.5f, -30);  /* a live hit: body, Hz
 snd_room(SND_SPACE_ROOM, 12, 6);  /* where the player stands: the reverb follows */
 snd_arm_strike(SND_BODY_DRUM, 120, 0.2f, 1500, 0.8f);  /* rides on the next hit sound */
 snd_set_music_depth(SND_DEPTH_ABYSS);  /* hold one mood; SND_DEPTH_AUTO follows depth */
+snd_threat(monsters_in_sight);         /* once a turn: holds the fight music */
 snd_shutdown();
 
 snd_init_offline("sounds");  /* tools and tests: no device... */
@@ -364,6 +365,43 @@ lean into the harmony. Rests between phrases are longer deeper down. A new
 depth opens with an interlude. A mood change waits for the next bar line, and
 depth 0 (death) fades the music out. Everything goes through its own
 Freeverb-style reverb from `dsp.c` (4 combs and 2 allpasses per side).
+
+### Fight music
+
+In a fight the music steps up, in the same mood and key:
+
+- **Drums:** each mood has a busier fight bar (slaps on the backbeat, more
+  tones), played about 3 dB louder, with ghost strokes 80% of the time
+  instead of 50%, more flams, and a fill before nearly every chord change.
+- **Shaker:** seeds in a gourd on sixteenths (band-passed noise around
+  6.5 kHz, swelling in over a few ms), accented on the off-beats, swung like
+  the drum, off to the right. Busiest near the surface, sparse in the depths.
+- **Pads:** more drive, a brighter and more resonant filter, a little louder,
+  and they duck under every beat and swell back (a pump), bass included.
+- **Chords** change twice as often (every bar near the surface).
+
+| Mood | Fight drum bar | Fill | Shaker |
+|---|---|---|---|
+| shallow | `B.tTSgTtB.tTS.TS` | `TSTS` | `xxXxxxXxxxXxxxXx` |
+| deep | `B.gtS.TgB.gtS.TT` | `tTSS` | `x.Xxx.Xxx.Xxx.Xx` |
+| abyss | `B..tS.T.Bb.tS.Tt` | `tTTS` | `x.X.x.X.x.X.x.X.` |
+| depths | `Bb..S.t.Bb.tS.T.` | `ttTS` | `..X.x.X...X.x.X.` |
+
+**When.** Any combat sound starts it: a blow, a miss, a throw or a shot, by
+the player or a monster. The game calls `snd_threat(monsters in sight)` once
+a turn (`THREAT()` after the daemons in `command()`, counting with
+`monsters_in_sight()` in `chase.c`, which leaves out a mimic still in
+disguise). The fight holds while a monster is in sight, and ends once none
+is and there has been no blow for 3 turns.
+
+**Transitions.** It comes in on the next beat (about 0.3 s at most near the
+surface), marked by a bass stroke and a slap, and the shaker and the pad's
+heat rise over about 1.2 s. It leaves on a bar line, after two bars at
+least, so one blow can't flicker it; the shaker and the pad cool over about
+8 s.
+
+Measured offline over 40 s each, it is 1.5 to 2 dB louder than the calm music
+(peaks under 23k of 32k), and costs about 0.9% more of a core.
 
 ### Singing bowls
 

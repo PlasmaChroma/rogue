@@ -24,12 +24,15 @@
 #define SOUND(ev)	snd_play(ev)
 #define AMBIENCE(lvl)	snd_ambience(lvl)
 #define ACOUSTICS()	room_acoustics()
+#define THREAT()	snd_threat(monsters_in_sight())
 void	room_acoustics(void);		/* rooms.c */
+int	monsters_in_sight(void);	/* chase.c */
 char	*sound_settings_file(void);	/* options.c */
 #else
 #define SOUND(ev)	((void)0)
 #define AMBIENCE(lvl)	((void)0)
 #define ACOUSTICS()	((void)0)
+#define THREAT()	((void)0)
 #endif
 
 #undef lines

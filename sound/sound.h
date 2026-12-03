@@ -153,6 +153,14 @@ int         snd_get_music_depth(void);
 const char *snd_music_depth_name(int depth);
 
 /*
+ * Fight music.  Any combat sound (a blow, a miss, a throw) starts it, and
+ * it keeps going while the player can see a monster.  Call
+ * snd_threat(monsters in sight) once a turn: with none in sight and no
+ * blow for a few turns the music steps back down.
+ */
+void        snd_threat(int monsters_in_sight);
+
+/*
  * Volume settings as a tiny text file ("volume=80", "ambience=60",
  * "music=40", "musicdepth=auto").
  * Load is fine before snd_init; a missing file keeps the defaults.
