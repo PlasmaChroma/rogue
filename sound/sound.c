@@ -171,6 +171,27 @@ is_combat(snd_event ev)
     return ev >= SND_PLAYER_HIT && ev <= SND_MISSILE_MISS;
 }
 
+/* events that land a blow, and so can carry an armed strike */
+static int
+is_blow(snd_event ev)
+{
+    return ev == SND_PLAYER_HIT || ev == SND_PLAYER_CRIT || ev == SND_MONSTER_HIT ||
+           ev == SND_MISSILE_HIT || ev == SND_ARROW_HIT;
+}
+
+/* a strike waiting for the next blow (snd_arm_strike) */
+#define ARM_TIMEOUT_MS 250
+#define STRIKE_LAYER   0.6f        /* under the recorded thud, not over it */
+static struct {
+    int           armed;
+    snd_body      body;
+    float         freq, decay, hardness, amp;
+    unsigned long at;
+} pending_strike;
+
+static void strike_locked(snd_body body, float freq, float decay, float hardness,
+                          float amp, int pan, long delay);
+
 static sample        variants[SND_COUNT][MAX_VARIANTS];
 static int           nvariants[SND_COUNT];
 static int           last_variant[SND_COUNT];
@@ -633,6 +654,7 @@ load_all(const char *dir)
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
     combat_next = 0;
+    pending_strike.armed = 0;
     mix_reset();
     mix_set_source(BUS_AMBIENCE, beds_source);
     mix_set_source(BUS_MUSIC, music_render);
@@ -732,13 +754,18 @@ snd_play(snd_event ev)
     mix_voice_params p;
     unsigned long now, start = 0;
     long delay = 0;
-    int pick, jitter;
+    int pick, jitter, strike;
 
-    if (!running || !enabled || master == 0 ||
-        (int)ev < 0 || ev >= SND_COUNT || nvariants[ev] == 0)
+    if (!running || !enabled || master == 0 || (int)ev < 0 || ev >= SND_COUNT)
         return;
     ei = &events[ev];
     now = now_ms();
+    /* claim an armed strike if this is a blow; any sound disarms it */
+    strike = pending_strike.armed && is_blow(ev) &&
+             now - pending_strike.at <= ARM_TIMEOUT_MS;
+    pending_strike.armed = 0;
+    if (nvariants[ev] == 0 && !strike)
+        return;
     if (is_combat(ev)) {
         /*
          * A round of combat fires the player's and every monster's
@@ -755,6 +782,20 @@ snd_play(snd_event ev)
                now - last_played[ev] < (unsigned long)ei->min_gap_ms)
         return;
     last_played[ev] = now ? now : 1;
+
+    if (strike) {
+        float hard = pending_strike.hardness, amp = pending_strike.amp;
+        if (ev == SND_PLAYER_CRIT) {            /* a telling blow */
+            hard *= 1.3f;
+            amp *= 1.4f;
+        }
+        lock();
+        strike_locked(pending_strike.body, pending_strike.freq, pending_strike.decay,
+                      hard, amp * STRIKE_LAYER, (int)(snd_rand() % 31) - 15, delay);
+        unlock();
+    }
+    if (nvariants[ev] == 0)
+        return;
 
     /* random variant, avoiding an immediate repeat when there is a choice */
     pick = (int)(snd_rand() % (unsigned long)nvariants[ev]);
@@ -807,14 +848,16 @@ static const float body_norm[SND_BODIES] = {
     0.43f, 0.74f, 1.15f, 0.24f, 0.30f, 0.21f, 0.52f
 };
 
-void
-snd_strike(snd_body body, float freq, float decay, float hardness, float amp, int pan)
+/* caller holds the lock */
+static void
+strike_locked(snd_body body, float freq, float decay, float hardness, float amp,
+              int pan, long delay)
 {
     mix_voice_params p;
     modal_params mp;
     strike_state *st;
 
-    if (!running || !enabled || master == 0 || (int)body < 0 || body >= SND_BODIES)
+    if ((int)body < 0 || body >= SND_BODIES)
         return;
     p.bus = BUS_EFFECTS;
     p.gain = body_norm[body];
@@ -822,7 +865,7 @@ snd_strike(snd_body body, float freq, float decay, float hardness, float amp, in
     p.pitch = 1;
     p.lowpass_hz = 0;
     p.send = event_send;
-    p.delay = 0;
+    p.delay = delay;
     p.priority = 2;
     mp.freq = freq;
     mp.decay = decay;
@@ -832,13 +875,35 @@ snd_strike(snd_body body, float freq, float decay, float hardness, float amp, in
     mp.bright = 0.5f;
     mp.stretch = 0;
     mp.modes = 12;
-    lock();
     st = (strike_state *)mix_play_gen(strike_gen, &p);
     if (st != NULL) {
         modal_setup(&st->m, (int)body, &mp, (float)SND_RATE, 0);
         mallet_strike(&st->e, amp, hardness, (float)SND_RATE);
     }
+}
+
+void
+snd_strike(snd_body body, float freq, float decay, float hardness, float amp, int pan)
+{
+    if (!running || !enabled || master == 0)
+        return;
+    lock();
+    strike_locked(body, freq, decay, hardness, amp, pan, 0);
     unlock();
+}
+
+void
+snd_arm_strike(snd_body body, float freq, float decay, float hardness, float amp)
+{
+    if (!running || (int)body < 0 || body >= SND_BODIES)
+        return;
+    pending_strike.armed = 1;
+    pending_strike.body = body;
+    pending_strike.freq = freq;
+    pending_strike.decay = decay;
+    pending_strike.hardness = hardness;
+    pending_strike.amp = amp;
+    pending_strike.at = now_ms();
 }
 
 /*

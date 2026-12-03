@@ -128,6 +128,28 @@ so the decay time holds steady while the size changes. Measured offline,
 decay times land within about 5% of the target from 1.5 m to 12 m, and a
 minute of violent glides stays bounded. It costs under 0.4% of one core.
 
+## Live strikes in combat
+
+Every blow that lands also rings what was hit, struck by what hit it. The
+strike is a modal synth voice made on the spot and layered about 8 dB under
+the recorded hit sound. `fight.c` works out the strike once `roll_em` says
+the blow landed (`arm_hero_strike`, `arm_monster_strike`) and arms it with
+`snd_arm_strike`. The next hit sound claims it:
+
+- it starts with that sound and takes the same place in the combat stagger;
+- it is dropped if that sound is dropped;
+- a strike nothing claims within 250 ms, or that any other sound comes
+  before, is thrown away.
+
+| Who hits | What rings | How hard and loud |
+|---|---|---|
+| hero → monster | the monster's stuff: hide is a drum, lower for bigger beasts (bat ~180 Hz, troll ~63 Hz); dragon, jabberwock, snakes and medusa are scaled plates; the xeroc is a wooden bar; the flytrap a marimba bar; wraith and phantom ring like glass; the ice monster brighter glass | the weapon: fists soft (350 Hz mallet), mace heavy and blunt, swords and spear hard, dagger, dart and shuriken hardest and lighter; thrown odds and ends medium |
+| monster → hero | the armour: leather a dull thump, ring and chain mail a bright jangle, scale and banded mail a ring, splint a bar, plate mail a deep long ring; none is flesh | the monster: bigger beasts hit heavier and duller; scaled ones with claws; ghosts and the ice monster a soft touch |
+
+A critical hit strikes 30% harder and 40% louder. Tuning lives in two
+tables in `fight.c` (`mon_stuff`, the weapon and armour tables) and in
+`STRIKE_LAYER` in `sound.c`.
+
 ## API
 
 ```c
@@ -140,6 +162,7 @@ snd_set_enabled(0);          /* mute */
 snd_strike(SND_BODY_PLATE, 440, 0.6f, 5000, 0.5f, -30);  /* a live hit: body, Hz,
                                 decay s, mallet hardness Hz, level, pan */
 snd_room(SND_SPACE_ROOM, 12, 6);  /* where the player stands: the reverb follows */
+snd_arm_strike(SND_BODY_DRUM, 120, 0.2f, 1500, 0.8f);  /* rides on the next hit sound */
 snd_shutdown();
 
 snd_init_offline("sounds");  /* tools and tests: no device... */

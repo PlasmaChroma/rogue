@@ -59,6 +59,137 @@ static int add_dam[] = {
     3, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6
 };
 
+#ifdef ROGUE_SOUND
+/*
+ * Live strikes: a landed blow also rings what was hit, struck by what
+ * hit it (snd_arm_strike, layered under the recorded hit sound).  What
+ * was hit sets the body and its pitch -- a monster's hide, scales, wood
+ * or wraith-stuff and its size, or the hero's armour -- and what hit it
+ * sets how hard the strike is and how loud.
+ */
+enum { HIDE, SCALES, WOOD, PLANT, GHOST, ICE };
+
+static const struct { char stuff, size; } mon_stuff[26] = {	/* 'A'..'Z' */
+    { HIDE, 5 },   { HIDE, 1 },   { HIDE, 7 },   { SCALES, 9 },	/* A B C D */
+    { HIDE, 4 },   { PLANT, 5 },  { HIDE, 8 },   { HIDE, 4 },	/* E F G H */
+    { ICE, 5 },    { SCALES, 9 }, { HIDE, 1 },   { HIDE, 2 },	/* I J K L */
+    { SCALES, 5 }, { HIDE, 3 },   { HIDE, 5 },   { GHOST, 5 },	/* M N O P */
+    { HIDE, 6 },   { SCALES, 2 }, { SCALES, 2 }, { HIDE, 8 },	/* Q R S T */
+    { HIDE, 7 },   { HIDE, 5 },   { GHOST, 5 },  { WOOD, 5 },	/* U V W X */
+    { HIDE, 8 },   { HIDE, 5 },					/* Y Z */
+};
+
+static int
+mon_index(THING *tp)
+{
+    return tp->t_type >= 'A' && tp->t_type <= 'Z' ? tp->t_type - 'A' : 'O' - 'A';
+}
+
+/* the hero lands a blow on tp with weap (NULL or not a weapon: bare hands) */
+static void
+arm_hero_strike(THING *weap, THING *tp)
+{
+    static const struct { float hard, amp; } weap_strike[MAXWEAPONS] = {
+	{ 1800, 0.90f },	/* mace: a heavy, blunt head */
+	{ 5500, 0.75f },	/* long sword */
+	{ 1200, 0.50f },	/* bow, swung */
+	{ 6000, 0.50f },	/* arrow */
+	{ 7000, 0.55f },	/* dagger */
+	{ 4500, 0.95f },	/* two-handed sword */
+	{ 6500, 0.35f },	/* dart */
+	{ 7500, 0.40f },	/* shuriken */
+	{ 4000, 0.70f },	/* spear */
+    };
+    float hard = 350, amp = 0.5f, size, freq, decay;
+    snd_body body;
+    int m = mon_index(tp);
+
+    if (weap != NULL && weap->o_type == WEAPON && weap->o_which < MAXWEAPONS)
+    {
+	hard = weap_strike[weap->o_which].hard;
+	amp = weap_strike[weap->o_which].amp;
+    }
+    else if (weap != NULL)		/* some other thrown thing */
+	hard = 1500, amp = 0.4f;
+    size = mon_stuff[m].size;
+    switch (mon_stuff[m].stuff)
+    {
+    case SCALES:
+	body = SND_BODY_PLATE;
+	freq = 700.0f / (1 + size * 0.25f);
+	decay = 0.25f;
+	break;
+    case WOOD:			/* the xeroc's chest-and-lid disguise */
+	body = SND_BODY_BAR;
+	freq = 300;
+	decay = 0.35f;
+	break;
+    case PLANT:
+	body = SND_BODY_MARIMBA;
+	freq = 180;
+	decay = 0.3f;
+	break;
+    case GHOST:
+	body = SND_BODY_GLASS;
+	freq = 900;
+	decay = 0.9f;
+	break;
+    case ICE:
+	body = SND_BODY_GLASS;
+	freq = 1400;
+	decay = 0.6f;
+	break;
+    default:			/* hide: a drum, deeper for bigger beasts */
+	body = SND_BODY_DRUM;
+	freq = 240.0f / (1 + size * 0.35f);
+	if (freq < 60)
+	    freq = 60;
+	decay = 0.12f + size * 0.02f;
+	break;
+    }
+    snd_arm_strike(body, freq, decay, hard, amp);
+}
+
+/* monster mp lands a blow on the hero: its weight against the armour */
+static void
+arm_monster_strike(THING *mp)
+{
+    static const struct { char body; float freq, decay; } arm_strike[MAXARMORS] = {
+	{ SND_BODY_DRUM,  130, 0.12f },	/* leather */
+	{ SND_BODY_PLATE, 1100, 0.30f },	/* ring mail: a jangle */
+	{ SND_BODY_DRUM,  150, 0.15f },	/* studded leather */
+	{ SND_BODY_PLATE, 750, 0.35f },	/* scale mail */
+	{ SND_BODY_PLATE, 1300, 0.28f },	/* chain mail: bright, short */
+	{ SND_BODY_BAR,   520, 0.40f },	/* splint mail */
+	{ SND_BODY_PLATE, 520, 0.50f },	/* banded mail */
+	{ SND_BODY_PLATE, 330, 0.80f },	/* plate mail: a deep ring */
+    };
+    int m = mon_index(mp), size = mon_stuff[m].size;
+    float hard, amp = 0.35f + 0.06f * size;
+
+    switch (mon_stuff[m].stuff)
+    {
+    case GHOST:			/* a chilling touch, not a blow */
+    case ICE:
+	hard = 2500;
+	amp *= 0.6f;
+	break;
+    case SCALES:		/* claws and fangs */
+	hard = 1200;
+	break;
+    default:			/* bigger beasts hit heavier, duller */
+	hard = 1600.0f - 90.0f * size;
+	break;
+    }
+    if (cur_armor != NULL && cur_armor->o_which < MAXARMORS)
+	snd_arm_strike((snd_body)arm_strike[cur_armor->o_which].body,
+		       arm_strike[cur_armor->o_which].freq,
+		       arm_strike[cur_armor->o_which].decay, hard, amp);
+    else				/* no armour: flesh */
+	snd_arm_strike(SND_BODY_DRUM, 170, 0.15f, hard, amp);
+}
+#endif
+
 /*
  * fight:
  *	The player attacks the monster.
@@ -113,6 +244,9 @@ fight(coord *mp, THING *weap, bool thrown)
     if (roll_em(&player, tp, weap, thrown))
     {
 	did_hit = FALSE;
+#ifdef ROGUE_SOUND
+	arm_hero_strike(weap, tp);
+#endif
 	if (thrown)
 	{
 	    thunk(weap, mname, terse);
@@ -184,6 +318,9 @@ attack(THING *mp)
     oldhp = pstats.s_hpt;
     if (roll_em(mp, &player, (THING *) NULL, FALSE))
     {
+#ifdef ROGUE_SOUND
+	arm_monster_strike(mp);
+#endif
 	if (mp->t_type != 'I')
 	{
 	    if (has_hit)

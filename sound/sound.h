@@ -86,6 +86,16 @@ typedef enum {
 } snd_body;
 void        snd_strike(snd_body body, float freq_hz, float decay_s,
                        float hardness_hz, float amp, int pan);
+/*
+ * Layer a strike on the next hit sound (player_hit, player_crit,
+ * monster_hit, missile_hit, arrow_hit): it starts with that sound, takes
+ * the same place in the combat stagger, and is dropped with it.  A
+ * critical hit strikes harder.  An armed strike that no hit claims
+ * within a quarter of a second, or that another sound comes before,
+ * is discarded.  Combat code calls this once it knows a blow landed.
+ */
+void        snd_arm_strike(snd_body body, float freq_hz, float decay_s,
+                           float hardness_hz, float amp);
 
 /* master volume, 0..100 (default 80); 0 or enabled==0 mutes */
 void        snd_set_volume(int volume);

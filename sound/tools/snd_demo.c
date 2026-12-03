@@ -168,8 +168,12 @@ render_session(const char *dir, const char *path)
                                           SND_SPACE_ROOM, SND_SPACE_MAZE };
             static const int widths[4] = { 0, 6, 25, 0 }, heights[4] = { 0, 4, 7, 0 };
             snd_room((snd_space)kinds[i], widths[i], heights[i]);
+            /* as the game does it: each landed blow arms a strike first --
+               a sword on an orc's hide, then an orc's blow on chain mail */
+            snd_arm_strike(SND_BODY_DRUM, 240.0f / (1 + 5 * 0.35f), 0.22f, 5500, 0.75f);
             snd_play(SND_PLAYER_HIT);
             snd_play(SND_MONSTER_MISS);
+            snd_arm_strike(SND_BODY_PLATE, 1300, 0.28f, 1150, 0.65f);
             snd_play(SND_MONSTER_HIT);
             render_for(1.2);
             /* live strikes: a blade on a shield, a club on a hide */
