@@ -209,12 +209,13 @@ write_wav(const char *dir, const char *name, const double *l, const double *r,
  */
 static int
 make_bed(const char *dir, const char *name, double cutoff, double noise_vol,
-         double drone_hz, double drone_vol, double wobble_hz)
+         double drone_hz, double drone_vol, double wobble_hz, double wind)
 {
     const long n = RATE * 20, xf = RATE * 2;
     double *l = (double *)calloc((size_t)(n + xf), sizeof(double));
     double *r = (double *)calloc((size_t)(n + xf), sizeof(double));
     double fl = 0, fr = 0, fl2 = 0, fr2 = 0, a = lp_coef(cutoff);
+    double peak = 1e-9, peak_full = 1e-9;      /* with the wind as it is, and at full */
     long i;
     int ok;
 
@@ -233,15 +234,23 @@ make_bed(const char *dir, const char *name, double cutoff, double noise_vol,
         drone = drone_vol * (sin(2 * PI * drone_hz * t) +
                              0.5 * sin(2 * PI * (drone_hz * 1.5) * t +
                                        2 * sin(2 * PI * wobble_hz * t)));
-        l[i] = fl2 * noise_vol * swell * 6 + drone;
-        r[i] = fr2 * noise_vol * swell * 6 + drone * 0.9;
+        /*
+         * The noise is the wind.  `wind` turns it down against the drone,
+         * and the level is set as if it were at full, so turning it down
+         * makes the bed quieter rather than renormalising it back up.
+         */
+        l[i] = fl2 * noise_vol * wind * swell * 6 + drone;
+        r[i] = fr2 * noise_vol * wind * swell * 6 + drone * 0.9;
+        peak = fmax(peak, fmax(fabs(l[i]), fabs(r[i])));
+        peak_full = fmax(peak_full, fmax(fabs(fl2 * noise_vol * swell * 6 + drone),
+                                         fabs(fr2 * noise_vol * swell * 6 + drone * 0.9)));
     }
     for (i = 0; i < xf; i++) {
         double w = (double)i / xf;
         l[i] = l[i] * w + l[n + i] * (1 - w);
         r[i] = r[i] * w + r[n + i] * (1 - w);
     }
-    ok = write_wav(dir, name, l, r, n, 0.55);
+    ok = write_wav(dir, name, l, r, n, 0.55 * peak / peak_full);
     free(l); free(r);
     return ok;
 }
@@ -266,25 +275,50 @@ make_shot(const char *dir, const char *name, double seconds, shot_fn fn,
     return ok;
 }
 
-/* water drop: fast upward chirp, plus two quieter cave echoes */
-static double
-shot_drip(long i, long n, int var, double *st)
+/*
+ * A bubble trapped under water rings like a little bell whose pitch rises
+ * as it dies away (the bubble model of K. van den Doel, "Physically based
+ * models for liquid sounds", 2005): for a bubble of radius r metres it
+ * starts at f0 = 3.26 / r Hz, damps at d = 0.13 / r + 0.0072 r^-1.5 per
+ * second, and its pitch climbs as f0 (1 + 0.1 d t).
+ */
+static void
+bubble(double *buf, long n, long at, double r, double amp)
 {
-    static const double base[] = { 700, 900, 1150, 820, 1400, 610, 1020, 760 };
-    double v = 0;
-    int e;
-    (void)n; (void)st;
-    for (e = 0; e < 3; e++) {
-        long d = i - (long)(e * (0.11 + var * 0.03) * RATE);
-        double t;
-        if (d < 0) continue;
-        t = (double)d / RATE;
-        if (t > 0.06) continue;
-        /* odd variants: a heavier "plip" with a slower chirp and decay */
-        v += pow(0.35, e) * sin(2 * PI * base[var & 7] * (t + (var & 1 ? 9 : 18) * t * t))
-             * exp(-t * (var & 1 ? 45 : 70));
+    double f0 = 3.26 / r, d = 0.13 / r + 0.0072 * pow(r, -1.5), ph = 0;
+    long i;
+
+    for (i = at; i < n; i++) {
+        double t = (double)(i - at) / RATE, e = exp(-d * t);
+        if (e < 1e-4)
+            break;
+        ph += 2 * PI * f0 * (1 + 0.1 * d * t) / RATE;
+        buf[i] += amp * e * sin(ph) * (t < 0.0005 ? t / 0.0005 : 1);
     }
-    return v;
+}
+
+/*
+ * A drop falling into a pool: a faint bright tick as it hits, then the
+ * bubble it pulls under rings (a "plink"), and some drops trap a second,
+ * smaller bubble a moment later.  Bigger drops make lower "plops".  No
+ * echoes here: the game adds the cave's.
+ */
+static void
+fill_drip(double *buf, long n, int var)
+{
+    static const double radius_mm[8] = { 3.0, 2.2, 4.2, 2.7, 5.5, 3.5, 1.9, 4.8 };
+    double r = radius_mm[var & 7] / 1000 * (1 + 0.05 * white()), lp = 0;
+    long tick = RATE / 400, i, at;
+
+    for (i = 0; i < tick && i < n; i++) {      /* the hit: 2.5 ms of hiss */
+        double w = white();
+        lp += lp_coef(2500) * (w - lp);
+        buf[i] += 0.25 * (w - lp) * (1 - (double)i / tick);
+    }
+    at = (long)((0.006 + 0.002 * var) * RATE);
+    bubble(buf, n, at, r, 1.0);
+    if (var % 3 != 0)                           /* a second, smaller bubble */
+        bubble(buf, n, at + (long)((0.025 + 0.008 * var) * RATE), r * 0.62, 0.35);
 }
 
 /* wind gust: band-limited noise under a slow swell */
@@ -619,7 +653,7 @@ make_ambience(const char *dir)
         const char *name; double secs; shot_fn fn;
         void (*fill)(double *, long, int); double gain;
     } kinds[] = {
-        { "amb_drip",   0.45, shot_drip,   NULL,        0.55 },
+        { "amb_drip",   0.35, NULL,        fill_drip,   0.55 },
         { "amb_gust",   3.0,  shot_gust,   NULL,        0.50 },
         { "amb_rumble", 3.5,  NULL,        fill_rumble, 0.70 },
         { "amb_creak",  1.6,  shot_creak,  NULL,        0.40 },
@@ -630,11 +664,11 @@ make_ambience(const char *dir)
     size_t k;
     int v, ok = 0;
 
-    /* name                cutoff noise  drone_hz vol   wobble */
-    ok += make_bed(dir, "amb_bed_shallow", 700, 0.25,  0.0, 0.00, 0.05);
-    ok += make_bed(dir, "amb_bed_deep",    450, 0.25, 55.0, 0.04, 0.10);
-    ok += make_bed(dir, "amb_bed_abyss",   260, 0.22, 41.0, 0.08, 0.15);
-    ok += make_bed(dir, "amb_bed_depths",  160, 0.18, 31.0, 0.13, 0.20);
+    /* name                cutoff noise  drone_hz vol   wobble wind */
+    ok += make_bed(dir, "amb_bed_shallow", 700, 0.25,  0.0, 0.00, 0.05, 0.55);
+    ok += make_bed(dir, "amb_bed_deep",    450, 0.25, 55.0, 0.04, 0.10, 0.55);
+    ok += make_bed(dir, "amb_bed_abyss",   260, 0.22, 41.0, 0.08, 0.15, 0.55);
+    ok += make_bed(dir, "amb_bed_depths",  160, 0.18, 31.0, 0.13, 0.20, 0.55);
     for (k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
         for (v = 1; v <= AMB_VARIANTS; v++) {
             sprintf(name, "%s_%d", kinds[k].name, v);

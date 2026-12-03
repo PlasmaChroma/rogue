@@ -239,9 +239,21 @@ It has two layers:
 | Tier | Levels | Bed | One-shot mix | Gap between one-shots | Echo chance |
 |---|---|---|---|---|---|
 | shallow | 1-6 | airy, no drone | mostly drips, some pebbles | 7-20 s | 30% |
-| deep | 7-13 | darker, faint drone | drips + gusts + pebbles | 8-22 s | 45% |
-| abyss | 14-20 | low drone | gusts, rumbles, creaks, some eerie | 9-25 s | 55% |
-| depths | 21+ | lowest, loudest drone | rumbles and eerie moans | 10-28 s | 65% |
+| deep | 7-13 | darker, faint drone | mostly drips, pebbles, the odd gust | 8-22 s | 45% |
+| abyss | 14-20 | low drone | rumbles, creaks, drips, some eerie, the odd gust | 9-25 s | 55% |
+| depths | 21+ | lowest, loudest drone | rumbles and eerie moans, the odd drip | 10-28 s | 65% |
+
+**Drips** are water drops falling into a pool, made by `gen_placeholders`
+from a bubble model (after van den Doel, "Physically based models for liquid
+sounds", 2005): a faint tick as the drop hits, then the bubble it traps rings
+with a pitch that rises as it dies away, a "plink" of 50-140 ms. Bigger drops
+are lower "plops", and some drops trap a second, smaller bubble. They are
+placed no further than about half the cave's range, so the plink isn't
+filtered away, and the game adds the cave's echoes.
+
+**Wind** is kept low: gusts are rare in every tier, and the beds' noise (the
+air moving) is 5 dB under what it was, with the deeper beds' drones as they
+were.
 
 ## Physically modelled sounds
 
