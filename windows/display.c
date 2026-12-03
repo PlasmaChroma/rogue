@@ -3,6 +3,7 @@
 #include <windowsx.h>
 
 #include "display.h"
+#include "item_icons.h"
 #include "../console.h"
 
 #include <limits.h>
@@ -89,7 +90,25 @@ static const COLORREF background = RGB(18, 24, 25);
 static const COLORREF foreground = RGB(212, 227, 210);
 static const COLORREF highlight = RGB(237, 188, 104);
 static const COLORREF swap_highlight = RGB(242, 230, 174);
+static const COLORREF wielded_highlight = RGB(255, 216, 96);
 static const COLORREF enemy_color = RGB(232, 151, 149);
+
+static COLORREF item_color(int glyph, COLORREF fallback)
+{
+    switch (glyph) {
+    case ':': return RGB(181, 231, 159); // Food
+    case '!': return RGB(166, 216, 255); // Potion
+    case '?': return RGB(239, 218, 166); // Scroll
+    case ')': return RGB(218, 224, 235); // Weapon
+    case ']': return RGB(179, 192, 223); // Armor
+    case '=': return RGB(220, 183, 244); // Ring
+    case '/': return RGB(149, 226, 209); // Wand or staff
+    case '*': return RGB(249, 207, 103); // Gold
+    case ',': return RGB(255, 183, 133); // Amulet
+    case '$': return RGB(205, 167, 247); // Detected magic
+    default: return fallback;
+    }
+}
 static const COLORREF hover_background = RGB(33, 46, 48);
 /* background behind ordinary cells; the paint loop swaps it inside the hover band */
 static COLORREF cell_background = RGB(18, 24, 25);
@@ -331,8 +350,20 @@ static void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeo
     WCHAR glyph = (WCHAR)(cell & A_CHARTEXT);
     int standout_cell = (cell & A_STANDOUT) != 0;
     int enemy = dungeon_tile && glyph >= 'A' && glyph <= 'Z';
-    SetTextColor(dc, enemy ? enemy_color : standout_cell ? background : foreground);
-    SetBkColor(dc, standout_cell ? (enemy ? RGB(78, 41, 43) : highlight) : cell_background);
+    COLORREF item = dungeon_tile ? item_color(glyph, CLR_INVALID) : CLR_INVALID;
+    COLORREF text_color = standout_cell ? background : foreground;
+    COLORREF fill_color = standout_cell ? highlight : cell_background;
+    if (enemy) {
+        text_color = enemy_color;
+        if (standout_cell)
+            fill_color = RGB(78, 41, 43);
+    } else if (item != CLR_INVALID) {
+        text_color = item;
+        if (standout_cell)
+            fill_color = RGB(45, 61, 60);
+    }
+    SetTextColor(dc, text_color);
+    SetBkColor(dc, fill_color);
     ExtTextOutW(dc, bounds.left, bounds.top + baseline, ETO_OPAQUE | ETO_CLIPPED,
                 &bounds, &glyph, 1, NULL);
 }
@@ -478,6 +509,55 @@ static void sidebar_text(HDC dc, RECT line, int baseline, COLORREF color, const 
                 &line, text, (UINT)strlen(text), NULL);
 }
 
+static void draw_item_icon(HDC dc, RECT row, int column_width, char glyph, COLORREF color)
+{
+    int size = row.bottom - row.top - 2;
+    if (size > 2 * column_width - 2)
+        size = 2 * column_width - 2;
+    if (size > item_icon_pixels)
+        size = item_icon_pixels;
+    if (size <= 0)
+        return;
+    int left = row.left + (2 * column_width - size) / 2;
+    int top = row.top + (row.bottom - row.top - size) / 2;
+    int r = GetRValue(color), g = GetGValue(color), b = GetBValue(color);
+    COLORREF shades[] = {
+        RGB(2 * r / 5, 2 * g / 5, 2 * b / 5),
+        RGB(2 * r / 3, 2 * g / 3, 2 * b / 3),
+        color,
+        RGB((3 * r + 255) / 4, (3 * g + 255) / 4, (3 * b + 255) / 4),
+        RGB((r + 510) / 3, (g + 510) / 3, (b + 510) / 3)
+    };
+    // Sample each output pixel at its center to keep the indexed colors sharp.
+    int source[item_icon_pixels];
+    for (int i = 0; i < size; ++i)
+        source[i] = (2 * i + 1) * item_icon_pixels / (2 * size);
+
+    for (size_t i = 0; i < sizeof(inventory_icons) / sizeof(inventory_icons[0]); ++i) {
+        if (inventory_icons[i].glyph != glyph)
+            continue;
+        HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
+        COLORREF old_color = GetDCBrushColor(dc);
+        for (int y = 0; y < size; ++y) {
+            const char *pixels = inventory_icons[i].pixels[source[y]];
+            for (int x = 0; x < size;) {
+                char pixel = pixels[source[x]];
+                int end = x + 1;
+                while (end < size && pixels[source[end]] == pixel)
+                    ++end;
+                if (pixel != '.') {
+                    RECT run = {left + x, top + y, left + end, top + y + 1};
+                    SetDCBrushColor(dc, shades[pixel - '1']);
+                    FillRect(dc, &run, brush);
+                }
+                x = end;
+            }
+        }
+        SetDCBrushColor(dc, old_color);
+        return;
+    }
+}
+
 static int inventory_at(struct grid_layout grid, POINT point)
 {
     if (!command_input || !is_map_visible())
@@ -555,7 +635,7 @@ static void draw_sightings(HDC dc, RECT *line, int baseline, int height, int end
             snprintf(text, sizeof(text), "%c  %s", glyph, description);
         else
             snprintf(text, sizeof(text), "%c  %s x%d", glyph, description, count);
-        sidebar_text(dc, *line, baseline, color, text);
+        sidebar_text(dc, *line, baseline, item_color(glyph, color), text);
     }
 }
 
@@ -635,6 +715,7 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
             snprintf(details, sizeof(details), "%c) %s: %s", item->slot,
                      equipped[item->equipped], item->name);
         RECT name = line;
+        name.left += 2 * grid.width + grid.width / 2;
         RECT badge = line;
         SIZE badge_size;
         int show_tab = item->slot == status.swap_weapon &&
@@ -651,8 +732,10 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
             SetBkColor(dc, RGB(46, 56, 51));
             ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &line, NULL, 0, NULL);
         }
-        COLORREF color = show_tab ? swap_highlight :
-            item->equipped == PACK_ITEM ? foreground : highlight;
+        COLORREF color = item->equipped == PACK_WEAPON ? wielded_highlight :
+            show_tab ? swap_highlight :
+            item_color(item->glyph, item->equipped == PACK_ITEM ? foreground : highlight);
+        draw_item_icon(dc, line, grid.width, item->glyph, item_color(item->glyph, foreground));
         sidebar_text(dc, name, baseline, color, details);
         if (show_tab)
             sidebar_text(dc, badge, baseline, swap_highlight, "[Tab]");
@@ -955,7 +1038,7 @@ static void draw_mouse_look(HDC dc, struct grid_layout grid, int baseline)
         length = (int)sizeof(label) - 1;
     int top = grid.top + rows * grid.height;
     RECT bounds = {grid.left, top, grid.left + cols * grid.width, top + grid.height};
-    SetTextColor(dc, foreground);
+    SetTextColor(dc, glyph >= 'A' && glyph <= 'Z' ? enemy_color : item_color(glyph, foreground));
     SetBkColor(dc, background);
     ExtTextOutA(dc, grid.left, top + baseline, ETO_OPAQUE | ETO_CLIPPED,
                 &bounds, label, (UINT)length, NULL);
@@ -1092,19 +1175,21 @@ static int movement_key(WPARAM key)
     }
 }
 
-static int movement_command(int direction, int run)
+static int movement_command(int direction, int stop_at_junction)
 {
+    int key;
     switch (direction) {
-    case KEY_LEFT:  return run ? 'H' : 'h';
-    case KEY_RIGHT: return run ? 'L' : 'l';
-    case KEY_UP:    return run ? 'K' : 'k';
-    case KEY_DOWN:  return run ? 'J' : 'j';
-    case KEY_HOME:  return run ? 'Y' : 'y';
-    case KEY_END:   return run ? 'B' : 'b';
-    case KEY_PPAGE: return run ? 'U' : 'u';
-    case KEY_NPAGE: return run ? 'N' : 'n';
-    default:        return direction;
+    case KEY_LEFT:  key = 'h'; break;
+    case KEY_RIGHT: key = 'l'; break;
+    case KEY_UP:    key = 'k'; break;
+    case KEY_DOWN:  key = 'j'; break;
+    case KEY_HOME:  key = 'y'; break;
+    case KEY_END:   key = 'b'; break;
+    case KEY_PPAGE: key = 'u'; break;
+    case KEY_NPAGE: key = 'n'; break;
+    default: return direction;
     }
+    return stop_at_junction ? key & 0x1f : key;
 }
 
 static int shifted_direction(WPARAM key, LPARAM data)
@@ -1232,7 +1317,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             scroll_history(hwnd, direction);
         else if (!console_visible && direction != ERR) {
             confirm_item = -1;
-            pending_key = movement_command(direction, shifted_direction(key, data));
+            pending_key = movement_command(direction, command_input && shifted_direction(key, data));
         }
         return 0;
     }

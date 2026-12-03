@@ -26,7 +26,7 @@ $buildDirectory = Join-Path $PSScriptRoot 'build'
 & $cmake -S $PSScriptRoot -B $buildDirectory -G 'Visual Studio 17 2022' -A x64
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-& $cmake --build $buildDirectory --config $Configuration --parallel
+& $cmake --build $buildDirectory --config $Configuration --target rogue -- /m:1 /nr:false
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $game = Join-Path (Join-Path $buildDirectory $Configuration) 'rogue.exe'

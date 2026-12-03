@@ -300,6 +300,7 @@ static void snapshot_inventory(struct display_status *status)
                 continue;
             struct display_item *row = &status->items[status->item_count++];
             row->slot = item->o_packch;
+            row->glyph = (char)item->o_type;
             row->equipped = slot;
             row->action = inventory_action(item, slot);
             snprintf(row->name, sizeof(row->name), "%s", inv_name(item, FALSE));

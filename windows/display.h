@@ -11,7 +11,7 @@ enum item_action {
 };
 
 struct display_item {
-    char slot;
+    char slot, glyph;
     enum display_equipment equipped;
     enum item_action action;
     char name[64];

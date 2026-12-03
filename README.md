@@ -190,20 +190,22 @@ gcc -O2 -DALLSCORES -DSCOREFILE=\"rogue.scr\" -DLOCKFILE=\"rogue.lck\" -o rogue 
 #### Native Windows window
 
 Install Visual Studio 2022 with **Desktop development with C++** and CMake.
-From PowerShell in the repository:
+From PowerShell in the repository, run `build.cmd` to build:
 
 ```powershell
-.\build.ps1
-.\build.ps1 -Run
+.\build.cmd
+.\build.cmd -Run
 ```
 
+The launcher sets the execution policy for its PowerShell process only.
 Use `-Run` to launch the game after a successful build, or
 `-Configuration Debug` to build with debug symbols. The executable is
 written to `build\Release\rogue.exe` by default.
 
 The game opens a single resizable window with an 80×24 grid. Move with the
 arrow keys, numpad, or Rogue's letter commands. The numpad supports
-diagonals and uses `5` to wait. Hold Shift with a direction to run.
+diagonals and uses `5` to wait. Hold Shift with an arrow or numpad direction
+to run and stop at forks.
 Press Tab to swap back to your previous weapon. The inventory marks the
 weapon you can switch to with `[Tab]`.
 Press `?` for help. Press the
@@ -218,7 +220,10 @@ import an existing scoreboard from the launch directory or beside the executable
 The left sidebar shows your character stats and inventory, including the
 raw food counter and current hunger state. HP and XP keep their bars, and
 the XP bar starts a new interval when you level up. Equipped
-items appear first and are labeled by slot. Below inventory, the sidebar
+items appear first and are labeled by slot. Item types have matching colors
+on the map and in the sidebar, with 32×32 pixel sprites scaled to fit before
+inventory letters.
+Below inventory, the sidebar
 lists visible enemies and then visible floor items by glyph and name.
 Scroll over the sidebar for more rows, or press `i` for Rogue's full inventory view.
 When Rogue is waiting for a command, hover over an inventory row to see
