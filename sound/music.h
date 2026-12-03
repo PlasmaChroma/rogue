@@ -8,7 +8,11 @@
 #ifndef ROGUE_MUSIC_H
 #define ROGUE_MUSIC_H
 
+/* outside the audio thread: (re)starts the composer; the first call
+   creates the singing bowls */
 void music_reset(unsigned long seed);
+/* outside the audio thread, once it has stopped: frees the bowls */
+void music_free(void);
 /* mood from dungeon depth: 0..3 = shallow/deep/abyss/depths, -1 = stop */
 void music_set_mood(int mood);
 /*

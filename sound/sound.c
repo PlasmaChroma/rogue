@@ -99,6 +99,7 @@ static int           amb_tier_now = -1;     /* -1 = off; audio thread reads */
 static long          amb_countdown;         /* frames to next one-shot */
 static int           amb_volume = 60;       /* 0..100 */
 static int           music_volume = 40;     /* 0..100 */
+static int           music_depth;           /* SND_DEPTH_xxx */
 static int           fx_volume = 100;       /* 0..100, event sounds */
 static unsigned long amb_rng = 0x6C078965UL;
 
@@ -728,6 +729,7 @@ snd_shutdown(void)
     }
     offline = 0;
     mix_reset();
+    music_free();
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
     for (ev = 0; ev < SND_COUNT; ev++) {
@@ -977,6 +979,13 @@ depth_to_tier(int depth)
     return 3;
 }
 
+/* the music's mood for an ambience tier: the tier, or the forced one */
+static int
+music_mood(int tier)
+{
+    return tier < 0 || music_depth == SND_DEPTH_AUTO ? tier : music_depth - 1;
+}
+
 void
 snd_ambience(int depth)
 {
@@ -1010,7 +1019,7 @@ snd_ambience(int depth)
             bedslot[b].dir = 1;
         }
         amb_tier_now = tier;
-        music_set_mood(tier);
+        music_set_mood(music_mood(tier));
         if (tier >= 0)
             acoustics_locked(1.5f);     /* the same room, deeper stone */
         if (tier >= 0)
@@ -1023,7 +1032,7 @@ int
 snd_load_settings(const char *path)
 {
     FILE *fp;
-    char line[128];
+    char line[128], name[16];
     int  v;
 
     if ((fp = fopen(path, "r")) == NULL)
@@ -1037,6 +1046,10 @@ snd_load_settings(const char *path)
             snd_set_music_volume(v);
         else if (sscanf(line, " effects = %d", &v) == 1)
             snd_set_effects_volume(v);
+        else if (sscanf(line, " musicdepth = %15s", name) == 1)
+            for (v = 0; v < SND_DEPTHS; v++)
+                if (strcmp(name, snd_music_depth_name(v)) == 0)
+                    snd_set_music_depth(v);
     }
     fclose(fp);
     return 1;
@@ -1051,6 +1064,8 @@ snd_save_settings(const char *path)
         return 0;
     fprintf(fp, "# Rogue sound settings (0-100)\nvolume=%d\neffects=%d\nambience=%d\nmusic=%d\n",
             master, fx_volume, amb_volume, music_volume);
+    fprintf(fp, "# auto, shallow, deep, abyss or depths\nmusicdepth=%s\n",
+            snd_music_depth_name(music_depth));
     return fclose(fp) == 0;
 }
 
@@ -1076,6 +1091,36 @@ int
 snd_get_music_volume(void)
 {
     return music_volume;
+}
+
+void
+snd_set_music_depth(int depth)
+{
+    if (depth < 0 || depth >= SND_DEPTHS)
+        depth = SND_DEPTH_AUTO;
+    if (!running) {
+        music_depth = depth;
+        return;
+    }
+    lock();
+    music_depth = depth;
+    music_set_mood(music_mood(amb_tier_now));
+    unlock();
+}
+
+int
+snd_get_music_depth(void)
+{
+    return music_depth;
+}
+
+const char *
+snd_music_depth_name(int depth)
+{
+    static const char *const names[SND_DEPTHS] = {
+        "auto", "shallow", "deep", "abyss", "depths"
+    };
+    return depth >= 0 && depth < SND_DEPTHS ? names[depth] : NULL;
 }
 
 void

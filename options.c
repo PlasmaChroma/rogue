@@ -53,6 +53,12 @@ void	put_slider(void *vp);
 int	get_slider(void *vp, WINDOW *win);
 static int	slider_get(int id);
 static void	slider_set(int id, int value);
+/* the music's mood: Auto follows the depth, or one held throughout */
+static int	music_depth_opt;	/* o_opt only; the value is the sound module's */
+void	put_mdepth(void *vp);
+int	get_mdepth(void *vp, WINDOW *win);
+static const char *mdepth_name(void);
+static void	mdepth_next(void);
 #endif
 
 /*
@@ -109,6 +115,8 @@ OPTION	optlist[] = {
 		 &slider_ambience,	put_slider,	get_slider	},
     {"music",	 "Music volume",
 		 &slider_music,	put_slider,	get_slider	},
+    {"musicdepth", "Music depth",
+		 &music_depth_opt,	put_mdepth,	get_mdepth	},
 #endif
 };
 
@@ -343,6 +351,64 @@ sound_settings_file()
 }
 
 /*
+ * Music depth: Auto, or one of the four moods held on every level.
+ * The options screen cycles it; ROGUEOPTS takes musicdepth=deep.
+ */
+static const char *
+mdepth_name(void)
+{
+    static const char *const shown[SND_DEPTHS] = {
+	"Auto", "Shallow", "Deep", "Abyss", "Depths"
+    };
+    return shown[snd_get_music_depth()];
+}
+
+static void
+mdepth_next(void)
+{
+    snd_set_music_depth((snd_get_music_depth() + 1) % SND_DEPTHS);
+}
+
+void
+put_mdepth(void *vp)
+{
+    (void) vp;
+    waddstr(hw, mdepth_name());
+}
+
+/* without a mouse: any key but Enter, Esc or '-' moves to the next one */
+int
+get_mdepth(void *vp, WINDOW *win)
+{
+    int oy, ox, c;
+
+    (void) vp;
+    getyx(win, oy, ox);
+    for (;;)
+    {
+	wmove(win, oy, ox);
+	waddstr(win, mdepth_name());
+	wclrtoeol(win);
+	waddstr(win, "   (any key: next, Enter: keep)");
+	wmove(win, oy, ox);
+	wrefresh(win);
+	c = opt_readchar();
+	if (c == '\n' || c == '\r' || c == ESCAPE || c == '-')
+	    break;
+	mdepth_next();
+    }
+    wmove(win, oy, ox);
+    waddstr(win, mdepth_name());
+    wclrtoeol(win);
+    if (c == ESCAPE)
+	return QUIT;
+    if (c == '-')
+	return MINUS;
+    waddch(win, '\n');
+    return NORM;
+}
+
+/*
  * put_slider:
  *	Draw a volume as a bar, e.g. [##########----------]  50%
  */
@@ -426,6 +492,8 @@ opt_line_end(OPTION *op)
 	len = 5;
     else if (op->o_putfunc == put_inv_t)
 	len = (int) strlen(inv_t_name[*(int *) op->o_opt]);
+    else if (op->o_putfunc == put_mdepth)
+	len = (int) strlen(mdepth_name());
     else
 	len = (int) strlen((char *) op->o_opt);
     return opt_value_col(op) + (len < 5 ? 5 : len) - 1;
@@ -508,6 +576,11 @@ option_mouse()
 	inv_type = (inv_type + 1) % (INV_CLEAR + 1);
 	opt_redraw_value(hit);
     }
+    else if (hit != NULL && click && hit->o_putfunc == put_mdepth)
+    {
+	mdepth_next();
+	opt_redraw_value(hit);
+    }
     else if (hit != NULL && release && opt_press_row == index && opt_is_text(hit)
 	     && !(opt_editing && index == opt_current))
 	key = '\n', opt_jump = index;
@@ -579,6 +652,8 @@ opt_activate(int row)
     }
     else if (op->o_putfunc == put_inv_t)
 	inv_type = (inv_type + 1) % (INV_CLEAR + 1);
+    else if (op->o_putfunc == put_mdepth)
+	mdepth_next();
     else if (op->o_opt == (void *) file_name)
 	rogue_choose_save_file(file_name, MAXSTR);
     else if (opt_is_text(op))
@@ -1010,6 +1085,19 @@ parse_opts(char *str)
 		    slider_set(*(int *) op->o_opt, atoi(str));
 		    for (sp = str; isdigit(*sp); sp++)
 			continue;
+		}
+		else if (op->o_putfunc == put_mdepth)	/* musicdepth=deep */
+		{
+		    int d;
+
+		    for (str = sp; *str == '='; str++)
+			continue;
+		    for (sp = str; isalpha(*sp); sp++)
+			continue;
+		    for (d = 0; d < SND_DEPTHS; d++)
+			if ((int) strlen(snd_music_depth_name(d)) == (int)(sp - str)
+			    && EQSTR(str, snd_music_depth_name(d), (int)(sp - str)))
+			    snd_set_music_depth(d);
 		}
 #endif
 		else				/* string option */

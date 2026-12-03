@@ -4,9 +4,13 @@
 #   cmake -S sound -B sound/build -G "Visual Studio 17 2022" -A x64
 #   cmake --build sound/build --config Release
 cmake_minimum_required(VERSION 3.16)
-project(rogue_sound LANGUAGES C)
+project(rogue_sound LANGUAGES C CXX)
 
-add_library(rogue_sound STATIC sound.c mixer.c dsp.c music.c modal.c sound_win32.c sound_null.c)
+# The singing bowls (vessel/, C++17) come in through vessel_bridge.cpp.
+file(GLOB VESSEL_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/vessel/*.cpp)
+add_library(rogue_sound STATIC sound.c mixer.c dsp.c music.c modal.c sound_win32.c sound_null.c
+            vessel_bridge.cpp ${VESSEL_SOURCES})
+set_target_properties(rogue_sound PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
 target_include_directories(rogue_sound PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
     target_compile_definitions(rogue_sound PRIVATE _CRT_SECURE_NO_WARNINGS)

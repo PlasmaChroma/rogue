@@ -136,10 +136,21 @@ int         snd_get_ambience_volume(void);
  */
 void        snd_set_music_volume(int volume);       /* 0..100, default 40 */
 int         snd_get_music_volume(void);
+/*
+ * Which mood the music plays: SND_DEPTH_AUTO follows the dungeon depth,
+ * the others hold one mood on every level (still silent at depth 0).
+ * A change is heard from the next bar.
+ */
+enum { SND_DEPTH_AUTO, SND_DEPTH_SHALLOW, SND_DEPTH_DEEP, SND_DEPTH_ABYSS,
+       SND_DEPTH_DEPTHS, SND_DEPTHS };
+void        snd_set_music_depth(int depth);         /* SND_DEPTH_xxx */
+int         snd_get_music_depth(void);
+/* "auto", "shallow", "deep", "abyss", "depths"; NULL if out of range */
+const char *snd_music_depth_name(int depth);
 
 /*
  * Volume settings as a tiny text file ("volume=80", "ambience=60",
- * "music=40").
+ * "music=40", "musicdepth=auto").
  * Load is fine before snd_init; a missing file keeps the defaults.
  * Both return 1 on success.
  */

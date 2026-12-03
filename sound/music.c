@@ -4,10 +4,12 @@
  * A slow composer picks chords (a random walk over a short list per mood)
  * and plays them as a soft detuned pad over a sine bass; above that a
  * melody wanders the mode's scale in phrases with rests, landing on chord
- * tones on strong beats, and the odd bell marks a bar.  Melody and bells
- * are struck physical models (modal.c): marimba near the surface, soft
- * bars deeper, glass in the abyss, bells in the depths.  Everything goes
- * through a small Freeverb-style reverb (dsp.c).
+ * tones on strong beats.  Singing bowls (Vessel, vessel_bridge.h) are in
+ * every mood: a rubbed bowl sings each chord's root, a struck one rings
+ * each chord change in and the odd one marks a bar.  The melody is
+ * struck: marimba near the surface and soft bars deeper (modal.c), then
+ * crystal bowls in the abyss and metal ones in the depths.  Everything
+ * goes through a small Freeverb-style reverb (dsp.c).
  *
  * The composer never makes sound itself: it hands notes to instruments
  * (see "Instruments" below), each a small set of functions -- play a
@@ -18,8 +20,8 @@
  * The four moods follow the ambience tiers:
  *   shallow  D dorian,   76 bpm, marimba, most active
  *   deep     A aeolian,  62 bpm, soft bars
- *   abyss    E phrygian, 52 bpm, glass, long chords
- *   depths   C locrian,  44 bpm, bells, sparse and low
+ *   abyss    E phrygian, 52 bpm, crystal bowls, long chords
+ *   depths   C locrian,  44 bpm, metal bowls, sparse and low
  */
 #include <math.h>
 #include <stdlib.h>
@@ -28,6 +30,7 @@
 #include "dsp.h"
 #include "modal.h"
 #include "music.h"
+#include "vessel_bridge.h"
 
 #define RATE   ((float)SND_RATE)
 #define PI_F   3.14159265f
@@ -56,7 +59,10 @@ typedef struct {
     void (*render)(float *out, float *wet, int frames);
 } music_instrument;
 
-static music_instrument pad_inst, struck_inst;    /* defined below */
+static music_instrument pad_inst, struck_inst, bowl_inst, drone_inst;  /* defined below */
+
+/* a singing bowl and mallet for bowl_inst's notes: VBOWL_* and VMALLET_* */
+#define BOWL(bowl, mallet) ((bowl) + 2 * (mallet))
 
 /* ------------------------------------------------------------------ */
 /* Moods                                                               */
@@ -72,30 +78,47 @@ typedef struct {
     const int  *scale;
     float       bpm;
     float       density;        /* melody notes per step, roughly */
-    const music_instrument *lead;       /* melody, interludes and bells */
+    const music_instrument *lead;       /* melody and interludes */
     const music_instrument *harmony;    /* chords and bass */
-    int         kind;           /* lead's body for the melody (MODAL_*) */
+    const music_instrument *bells;      /* the odd bell on a bar line */
+    const music_instrument *drone;      /* sings the chord root, or NULL */
+    int         kind;           /* lead's body: MODAL_* or BOWL() */
     float       hard, decay, tone, bright;
     float       mel_level;
     int         chords[5];      /* scale degrees of chord roots */
     int         nchords;
     int         bars_per_chord;
     float       bell_prob;      /* per bar */
-    int         bell_kind;
+    int         bell_kind;      /* the bells' body: MODAL_* or BOWL() */
+    int         drone_kind;     /* the drone's bowl: VBOWL_* */
     float       pad_cut;        /* Hz */
     float       pad_level, bass_level;
     float       reverb_fb;
 } mood_info;
 
+/*
+ * Singing bowls (Vessel) are in every mood: a rubbed bowl sings each
+ * chord's root, and struck bowls mark the bar lines.  Near the surface the
+ * melody stays on marimba and bars; in the abyss crystal bowls carry it,
+ * and in the depths metal ones.
+ */
 static const mood_info moods[4] = {
-    { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
-      { 0, 3, 4, 6, 2 }, 5, 2, 0.10f, MODAL_GLASS, 1400, 0.10f, 0.16f, 0.82f },
-    { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
-      { 0, 5, 3, 4, 6 }, 5, 2, 0.15f, MODAL_GLASS, 1000, 0.12f, 0.18f, 0.85f },
-    { 40, phrygian, 52, 0.18f, &struck_inst, &pad_inst, MODAL_GLASS,   2500, 2.5f, 0.5f, 0.50f, 0.40f,
-      { 0, 1, 0, 6 },    4, 4, 0.25f, MODAL_BELL,   700, 0.13f, 0.20f, 0.88f },
-    { 36, locrian,  44, 0.08f, &struck_inst, &pad_inst, MODAL_BELL,    1200, 4.0f, 0.6f, 0.50f, 0.45f,
-      { 0, 1, 4 },       3, 4, 0.35f, MODAL_PLATE,  450, 0.14f, 0.22f, 0.90f },
+    { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
+      MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
+      { 0, 3, 4, 6, 2 }, 5, 2, 0.35f, BOWL(VBOWL_METAL, VMALLET_WOOD), VBOWL_METAL,
+      1400, 0.10f, 0.16f, 0.82f },
+    { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
+      MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
+      { 0, 5, 3, 4, 6 }, 5, 2, 0.30f, BOWL(VBOWL_METAL, VMALLET_SUEDE), VBOWL_METAL,
+      1000, 0.12f, 0.18f, 0.85f },
+    { 40, phrygian, 52, 0.18f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
+      BOWL(VBOWL_CRYSTAL, VMALLET_SUEDE), 2500, 2.5f, 0.5f, 0.50f, 0.40f,
+      { 0, 1, 0, 6 },    4, 4, 0.25f, BOWL(VBOWL_CRYSTAL, VMALLET_WOOD), VBOWL_CRYSTAL,
+      700, 0.13f, 0.20f, 0.88f },
+    { 36, locrian,  44, 0.08f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
+      BOWL(VBOWL_METAL, VMALLET_WOOD), 1200, 4.0f, 0.6f, 0.50f, 0.45f,
+      { 0, 1, 4 },       3, 4, 0.35f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
+      450, 0.14f, 0.22f, 0.90f },
 };
 
 /* ------------------------------------------------------------------ */
@@ -109,7 +132,9 @@ static long   step_frames, step_pos;
 static int    step, bar;
 static dsp_reverb reverb;
 
-static const music_instrument *const instruments[] = { &pad_inst, &struck_inst };
+static const music_instrument *const instruments[] = {
+    &pad_inst, &struck_inst, &bowl_inst, &drone_inst
+};
 #define N_INSTRUMENTS ((int)(sizeof instruments / sizeof instruments[0]))
 
 static unsigned long
@@ -360,10 +385,242 @@ static music_instrument struck_inst = {
     struck_reset, struck_play, struck_release, struck_control, struck_render
 };
 
-/* strike a note on the mood's lead instrument */
+/* ------------------------------------------------------------------ */
+/* Instrument: struck singing bowls (Vessel)                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A note tunes a sleeping bowl (or the one struck longest ago) and
+ * strikes it; the note's kind is BOWL(bowl, mallet).  The note's decay
+ * sets how long it rings, from a short tap to the bowl's own long ring.
+ * Bowls are created in music_reset, outside the audio thread.
+ */
+
+#define BOWLS       6
+#define BOWL_GAIN   0.35f
+static vbowl *bowl_pool[BOWLS];
+static long   bowl_age[BOWLS];
+static float  bowl_level[BOWLS];        /* each note's evening-out gain */
+
+/*
+ * How loud a strike comes out (peak, velocity 0.6) by bowl, mallet and
+ * pitch, measured through vessel_bridge at 44.1 kHz.  Soft mallets stay
+ * on the rim too long to excite high notes -- felt loses 40 dB from 110
+ * Hz to 1.3 kHz -- while wood stays nearly even.  bowl_play divides by
+ * this so a note's loudness follows its velocity, boosting at most 4x:
+ * a soft mallet on a high note stays soft rather than becoming a thud.
+ */
+static const float bowl_hz[8] = { 110, 165, 220, 330, 440, 660, 880, 1320 };
+static const float bowl_peak[2][4][8] = {
+    {   /* metal */
+        { 0.498f, 0.565f, 0.597f, 0.635f, 0.643f, 0.604f, 0.565f, 0.451f },   /* wood */
+        { 0.687f, 0.693f, 0.671f, 0.567f, 0.450f, 0.245f, 0.123f, 0.046f },   /* suede */
+        { 0.714f, 0.647f, 0.551f, 0.339f, 0.199f, 0.070f, 0.038f, 0.015f },   /* silicone */
+        { 0.846f, 0.539f, 0.318f, 0.103f, 0.057f, 0.025f, 0.014f, 0.009f },   /* felt */
+    },
+    {   /* crystal */
+        { 0.442f, 0.611f, 0.648f, 0.667f, 0.687f, 0.700f, 0.686f, 0.585f },
+        { 0.775f, 0.797f, 0.801f, 0.672f, 0.539f, 0.314f, 0.159f, 0.066f },
+        { 0.848f, 0.718f, 0.630f, 0.419f, 0.251f, 0.098f, 0.055f, 0.021f },
+        { 1.081f, 0.705f, 0.415f, 0.145f, 0.080f, 0.035f, 0.021f, 0.011f },
+    },
+};
+
+static float
+bowl_evening(int bowl, int mallet, float hz)
+{
+    const float *t = bowl_peak[bowl & 1][mallet & 3];
+    float peak, x;
+    int i;
+
+    if (hz <= bowl_hz[0])
+        peak = t[0];
+    else if (hz >= bowl_hz[7])
+        peak = t[7];
+    else {
+        for (i = 0; hz > bowl_hz[i + 1]; i++)
+            ;
+        x = (float)(log(hz / bowl_hz[i]) / log(bowl_hz[i + 1] / bowl_hz[i]));
+        peak = (float)exp(log(t[i]) + x * (log(t[i + 1]) - log(t[i])));
+    }
+    x = 0.6f / peak;
+    return x > 4 ? 4 : x;
+}
+static float  bowl_buf[256 * 2];        /* render scratch, BLOCK frames */
+
 static void
-strike(const mood_info *mi, int kind, float freq, float amp, float hard, float decay,
-       float tone, float bright, float pan)
+bowl_reset(void)
+{
+    int i;
+
+    for (i = 0; i < BOWLS; i++) {
+        if (bowl_pool[i] == NULL)
+            bowl_pool[i] = vbowl_new(RATE);
+        vbowl_silence(bowl_pool[i]);
+        bowl_age[i] = 0;
+    }
+}
+
+static void
+bowl_play(const music_note *n)
+{
+    int i, pick = -1;
+    float vel;
+
+    for (i = 0; i < BOWLS; i++)
+        if (bowl_pool[i] != NULL && !vbowl_awake(bowl_pool[i])) {
+            pick = i;
+            break;
+        }
+    if (pick < 0) {                     /* steal the one struck longest ago */
+        for (i = 0; i < BOWLS; i++)
+            if (bowl_pool[i] != NULL && (pick < 0 || bowl_age[i] > bowl_age[pick]))
+                pick = i;
+        if (pick < 0)
+            return;
+        vbowl_silence(bowl_pool[pick]);
+    }
+    vbowl_tune(bowl_pool[pick], n->kind % 2, n->kind / 2, n->freq, 0,
+               n->decay / 8 < 0.15f ? 0.15f : n->decay / 8 > 1 ? 1 : n->decay / 8);
+    vel = n->amp * 1.6f;
+    vbowl_strike(bowl_pool[pick], vel > 1 ? 1 : vel);
+    bowl_level[pick] = bowl_evening(n->kind % 2, n->kind / 2, n->freq);
+    bowl_age[pick] = 0;
+}
+
+static void
+bowl_release(void)
+{
+    /* struck bowls ring out on their own */
+}
+
+static void
+bowl_render(float *out, float *wet, int frames)
+{
+    int i, k;
+
+    for (k = 0; k < BOWLS; k++) {
+        if (bowl_pool[k] == NULL || !vbowl_awake(bowl_pool[k]))
+            continue;
+        memset(bowl_buf, 0, (size_t)frames * 2 * sizeof(float));
+        vbowl_render(bowl_pool[k], bowl_buf, frames, BOWL_GAIN * bowl_level[k]);
+        for (i = 0; i < frames; i++) {
+            out[i * 2] += bowl_buf[i * 2];
+            out[i * 2 + 1] += bowl_buf[i * 2 + 1];
+            wet[i] += (bowl_buf[i * 2] + bowl_buf[i * 2 + 1]) * 0.5f;
+        }
+        bowl_age[k] += frames;
+    }
+}
+
+static music_instrument bowl_inst = {
+    bowl_reset, bowl_play, bowl_release, struck_control, bowl_render
+};
+
+/* ------------------------------------------------------------------ */
+/* Instrument: singing bowl drone (Vessel)                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A bowl rubbed around its rim sings; as a dual bowl a couple of Hz
+ * apart, the two beat slowly against each other.  A note (kind: VBOWL_*)
+ * starts singing its pitch; a new pitch lifts the singing bowl off --
+ * it rings out -- and starts the next, so chords hand over.  Three
+ * bowls take turns, so a bowl is never retuned while it is still loud.
+ */
+
+#define SINGERS     3
+#define DRONE_GAIN  0.22f
+#define DRONE_BEAT  2.2f                /* Hz between the two bowls */
+static vbowl *singers[SINGERS];
+static int    singer_now = -1;
+static float  singer_freq[SINGERS];
+static long   singer_lifted[SINGERS];   /* frames since lifted off */
+
+static void
+drone_reset(void)
+{
+    int i;
+
+    for (i = 0; i < SINGERS; i++) {
+        if (singers[i] == NULL)
+            singers[i] = vbowl_new(RATE);
+        vbowl_silence(singers[i]);
+        singer_freq[i] = 0;
+        singer_lifted[i] = 1L << 30;
+    }
+    singer_now = -1;
+}
+
+static void
+drone_play(const music_note *n)
+{
+    int i, pick = -1;
+
+    if (singer_now >= 0 && singer_freq[singer_now] == n->freq)
+        return;                         /* already singing it */
+    if (singer_now >= 0) {
+        vbowl_rub(singers[singer_now], 0, 0.3, 2.0);
+        singer_lifted[singer_now] = 0;
+    }
+    for (i = 0; i < SINGERS; i++) {     /* a sleeping bowl, else the longest lifted */
+        if (singers[i] == NULL || i == singer_now)
+            continue;
+        if (!vbowl_awake(singers[i])) {
+            pick = i;
+            break;
+        }
+        if (pick < 0 || singer_lifted[i] > singer_lifted[pick])
+            pick = i;
+    }
+    if (pick < 0)
+        return;
+    if (vbowl_awake(singers[pick]))
+        vbowl_silence(singers[pick]);
+    vbowl_tune(singers[pick], n->kind, VMALLET_SUEDE, n->freq, DRONE_BEAT, 1.0);
+    vbowl_rub(singers[pick], 1, 0.3, 2.0);
+    singer_freq[pick] = n->freq;
+    singer_now = pick;
+}
+
+static void
+drone_release(void)
+{
+    if (singer_now >= 0) {
+        vbowl_rub(singers[singer_now], 0, 0.3, 2.0);
+        singer_lifted[singer_now] = 0;
+        singer_now = -1;
+    }
+}
+
+static void
+drone_render(float *out, float *wet, int frames)
+{
+    int i, k;
+
+    for (k = 0; k < SINGERS; k++) {
+        if (singers[k] == NULL || !vbowl_awake(singers[k]))
+            continue;
+        memset(bowl_buf, 0, (size_t)frames * 2 * sizeof(float));
+        vbowl_render(singers[k], bowl_buf, frames, DRONE_GAIN);
+        for (i = 0; i < frames; i++) {
+            out[i * 2] += bowl_buf[i * 2];
+            out[i * 2 + 1] += bowl_buf[i * 2 + 1];
+            wet[i] += (bowl_buf[i * 2] + bowl_buf[i * 2 + 1]) * 0.3f;
+        }
+        if (k != singer_now)
+            singer_lifted[k] += frames;
+    }
+}
+
+static music_instrument drone_inst = {
+    drone_reset, drone_play, drone_release, struck_control, drone_render
+};
+
+/* strike a note on an instrument */
+static void
+strike_on(const music_instrument *inst, int kind, float freq, float amp, float hard,
+          float decay, float tone, float bright, float pan)
 {
     music_note n;
 
@@ -375,7 +632,15 @@ strike(const mood_info *mi, int kind, float freq, float amp, float hard, float d
     n.decay = decay;
     n.tone = tone;
     n.bright = bright;
-    mi->lead->play(&n);
+    inst->play(&n);
+}
+
+/* strike a note on the mood's lead instrument */
+static void
+strike(const mood_info *mi, int kind, float freq, float amp, float hard, float decay,
+       float tone, float bright, float pan)
+{
+    strike_on(mi->lead, kind, freq, amp, hard, decay, tone, bright, pan);
 }
 
 /* hold a chord note (or the bass) on the mood's harmony instrument */
@@ -462,6 +727,17 @@ new_chord(const mood_info *mi, int force_tonic)
     for (k = 0; k < notes; k++)
         pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, 0);
     pad_note(mi, midi_hz(degree_note(mi, deg, 0)), mi->bass_level, 1);
+    if (mi->drone != NULL) {            /* a bowl sings the root */
+        music_note n;
+        memset(&n, 0, sizeof n);
+        n.freq = midi_hz(degree_note(mi, deg, 1));
+        n.amp = 1;
+        n.kind = mi->drone_kind;
+        mi->drone->play(&n);
+    }
+    /* and a struck bowl rings the change in, an octave over the bass */
+    strike_on(mi->bells, mi->bell_kind, midi_hz(degree_note(mi, deg, 1)),
+              0.45f, 2000, 5.0f, 0.5f, 0.5f, (frand() - 0.5f) * 0.6f);
 }
 
 static int
@@ -791,9 +1067,9 @@ on_step(void)
             new_chord(&moods[mood], 0);
         if (mood >= 0 && frand() < moods[mood].bell_prob) {
             mi = &moods[mood];
-            strike(mi, mi->bell_kind,
-                   midi_hz(degree_note(mi, chord_deg + (xrand() & 1 ? 4 : 0), 2)),
-                   0.25f, 2000, 3.5f, 0.5f, 0.5f, (frand() - 0.5f));
+            strike_on(mi->bells, mi->bell_kind,
+                   midi_hz(degree_note(mi, chord_deg + (xrand() & 1 ? 4 : 2), 1)),
+                   0.32f, 2000, 3.5f, 0.5f, 0.5f, (frand() - 0.5f));
         }
     }
     if (mood >= 0)
@@ -829,6 +1105,22 @@ music_reset(unsigned long seed)
             instruments[k]->reset();
     }
     dsp_reverb_init(&reverb, moods[0].reverb_fb, 0.3f);
+}
+
+void
+music_free(void)
+{
+    int i;
+
+    for (i = 0; i < BOWLS; i++) {
+        vbowl_free(bowl_pool[i]);
+        bowl_pool[i] = NULL;
+    }
+    for (i = 0; i < SINGERS; i++) {
+        vbowl_free(singers[i]);
+        singers[i] = NULL;
+    }
+    singer_now = -1;
 }
 
 void

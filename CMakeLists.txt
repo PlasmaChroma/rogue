@@ -1,9 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
-project(rogue LANGUAGES C)
+project(rogue LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Use ./configure and make for Unix builds.")
 endif()
+
+# The singing bowls (sound/vessel, C++17) come in through sound/vessel_bridge.cpp.
+file(GLOB VESSEL_SOURCES ${CMAKE_SOURCE_DIR}/sound/vessel/*.cpp)
 
 add_executable(rogue WIN32
     armor.c chase.c command.c daemon.c daemons.c extern.c fight.c init.c
@@ -12,8 +15,10 @@ add_executable(rogue WIN32
     save.c scrolls.c state.c sticks.c things.c vers.c weapons.c wizard.c xcrypt.c
     windows/screen.c windows/display.c windows/filedialog.c
     sound/sound.c sound/mixer.c sound/dsp.c sound/music.c sound/modal.c sound/sound_win32.c
+    sound/vessel_bridge.cpp ${VESSEL_SOURCES}
 )
-set_target_properties(rogue PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+set_target_properties(rogue PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
 target_include_directories(rogue PRIVATE windows sound)
 target_compile_definitions(rogue PRIVATE ROGUE_WIN_SCREEN ROGUE_SOUND _CRT_SECURE_NO_WARNINGS
     ALLSCORES SCOREFILE="rogue.scr" LOCKFILE="rogue.lck")

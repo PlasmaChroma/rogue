@@ -16,6 +16,8 @@ uses it (see "Integration" below), and it also builds and runs on its own.
 | `sound_null.c` | No-audio backend for the Unix curses build; every call is a no-op. |
 | `modal.c/.h` | Small modal (physical-model) synth: struck strings, bars, marimba bars, drum heads, plates, bells, glass. |
 | `music.c/.h` | Procedural background music, rendered in the mixer. |
+| `vessel_bridge.cpp/.h` | C interface to the Vessel singing-bowl engine. |
+| `vessel/` | The Vessel physical model (C++17), copied unchanged from the author's Rack module; see `vessel/README.md`. |
 | `tools/gen_placeholders.c` | Synthesizes original placeholder WAVs for every event and ambience slot. |
 | `tools/snd_demo.c` | Console test bench. **Plays audio out loud** (except `check`, `silent`, `musicwav` and `render`). |
 | `tools/import_kenney.ps1` | Converts the two Kenney packs into `assets/kenney/`. |
@@ -77,9 +79,10 @@ game ── snd_play / snd_strike / snd_ambience ──► sound.c
 - **Music instruments** (`music.c`): the composer hands notes to
   instruments. Each instrument is a set of functions (reset, play, release,
   control, render), and each mood names which instruments it uses. The
-  current ones are a pad with bass, and struck modal voices. A new
-  instrument means writing those functions and adding one line to the mood
-  table. Notes still start on the exact frame of their beat.
+  current ones are a pad with bass, struck modal voices, struck singing
+  bowls and a rubbed (singing) bowl. A new instrument means writing those
+  functions and adding one line to the mood table. Notes still start on the
+  exact frame of their beat.
 
 ## Room acoustics
 
@@ -163,6 +166,7 @@ snd_strike(SND_BODY_PLATE, 440, 0.6f, 5000, 0.5f, -30);  /* a live hit: body, Hz
                                 decay s, mallet hardness Hz, level, pan */
 snd_room(SND_SPACE_ROOM, 12, 6);  /* where the player stands: the reverb follows */
 snd_arm_strike(SND_BODY_DRUM, 120, 0.2f, 1500, 0.8f);  /* rides on the next hit sound */
+snd_set_music_depth(SND_DEPTH_ABYSS);  /* hold one mood; SND_DEPTH_AUTO follows depth */
 snd_shutdown();
 
 snd_init_offline("sounds");  /* tools and tests: no device... */
@@ -266,12 +270,15 @@ over a drum).
 
 `music.c` composes and plays music in the mixer, following the ambience tier:
 
-| Tier | Mode | Tempo | Melody instrument | Feel |
-|---|---|---|---|---|
-| shallow | D dorian | 76 bpm | marimba | most active |
-| deep | A aeolian | 62 bpm | soft bars | calmer |
-| abyss | E phrygian | 52 bpm | glass, bells | long chords, sparse |
-| depths | C locrian | 44 bpm | bells, plate | very sparse, low |
+| Tier | Mode | Tempo | Melody | Struck bowls | Singing bowl | Feel |
+|---|---|---|---|---|---|---|
+| shallow | D dorian | 76 bpm | marimba | metal, wood mallet | metal | most active |
+| deep | A aeolian | 62 bpm | soft bars | metal, suede mallet | metal | calmer |
+| abyss | E phrygian | 52 bpm | crystal bowls | crystal, wood mallet | crystal | long chords, sparse |
+| depths | C locrian | 44 bpm | metal bowls | metal, felt mallet | metal | very sparse, low |
+
+The **Music depth** option holds one of these moods on every level instead
+(see In-game settings).
 
 Chords change every 2 or 4 bars by a random walk over each mood's short list,
 sometimes with the 7th added. They play as a soft detuned triangle pad
@@ -292,23 +299,50 @@ Phrases follow small **forms** such as `A a B a`, `A a a I` or `F A a I`:
   arpeggiated.
 
 Each phrase starts on a tone of the chord playing at the time, and accents
-lean into the harmony. Rests between phrases are longer deeper down. Now and
-then a bell marks a bar. A new depth opens with an interlude. A mood change
-waits for the next bar line, and depth 0 (death) fades the music out.
-Everything goes through its own Freeverb-style reverb from `dsp.c` (4 combs
-and 2 allpasses per side). It costs about 1% of one CPU core.
+lean into the harmony. Rests between phrases are longer deeper down. A new
+depth opens with an interlude. A mood change waits for the next bar line, and
+depth 0 (death) fades the music out. Everything goes through its own
+Freeverb-style reverb from `dsp.c` (4 combs and 2 allpasses per side).
+
+### Singing bowls
+
+The bowls are the author's **Vessel** physical model (`vessel/`, from the
+Leviathan Rack plugin), reached through `vessel_bridge.h`. They play in every
+mood:
+
+- **A singing bowl** is rubbed around its rim and sings each chord's root. It
+  is a dual bowl: two bowls 2.2 Hz apart, beating slowly. On a chord change
+  the old one lifts off and rings down while another starts (3 of them).
+- **A struck bowl** rings each chord change in, an octave over the bass. More
+  mark the odd bar on the root, third or fifth (35% of bars near the surface,
+  down to 25–35% deeper).
+- In the abyss and the depths **the melody itself** is struck bowls.
+
+A soft mallet barely excites a high bowl: felt loses about 40 dB from 110 Hz
+to 1.3 kHz, while wood stays nearly even. So each struck note is evened out
+from a table measured through the bridge (bowl, mallet, pitch), with at most
+4× boost, so a soft mallet on a high note stays soft.
+
+The bowls are the costly part of the music: about 6.5% of one core on
+average, measured over 4 minutes of all four moods (Release, Balanced quality,
+88.2 kHz inside). A singing dual bowl is about 4.3% while it sings, and a
+struck tail about 0.3%. A bowl that has rung out sleeps and costs nothing.
+Without them the music costs about 1%; with them, about 7%.
 
 ## In-game settings
 
 The options screen (`O`) has four sliders at the bottom: **Master volume**
 (scales everything), **Effects volume** (game event sounds), **Ambience
-volume** and **Music volume**. On the Windows screen the options are a menu.
+volume** and **Music volume**, then **Music depth**: `Auto` (follow the
+dungeon) or `Shallow`, `Deep`, `Abyss` or `Depths` held on every level.
+Clicking it, or Enter, steps to the next one. It is heard from the next bar.
+On the Windows screen the options are a menu.
 Click an option to change it. A slider follows a click or a drag on its bar,
 or the mouse wheel over it; sliders take no keys. "Save file" opens the Save
 As dialog. Changes are heard immediately. They're saved to `rogue-sound.ini`
 in `Documents\Rogue` and loaded at startup.
-`ROGUEOPTS=volume=60,effects=90,ambience=40,music=30` also works and wins
-over the file.
+`ROGUEOPTS=volume=60,effects=90,ambience=40,music=30,musicdepth=deep` also
+works and wins over the file.
 
 ## Integration (done)
 
@@ -323,7 +357,9 @@ to a `;`-separated folder list.
 The notes below record where everything went:
 
 1. **CMakeLists.txt:** add `sound/sound.c sound/mixer.c sound/dsp.c
-   sound/music.c sound/modal.c sound/sound_win32.c` to the `rogue` target,
+   sound/music.c sound/modal.c sound/sound_win32.c`, plus
+   `sound/vessel_bridge.cpp` and `sound/vessel/*.cpp` (C++17, so the
+   project enables CXX), to the `rogue` target,
    add `sound` to the include dirs, and link `winmm`.
    (Unix: the same files, with `sound/sound_null.c` instead of
    `sound/sound_win32.c`, in the Makefile.)
