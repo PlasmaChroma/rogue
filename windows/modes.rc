@@ -1,0 +1,25 @@
+#include <windows.h>
+#include "mode_ids.h"
+ID_MODE DIALOGEX 0, 0, 230, 79
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rogue"
+FONT 10, "Segoe UI"
+BEGIN
+    LTEXT "Choose a game mode", -1, 12, 9, 200, 12
+    DEFPUSHBUTTON "Classic", ID_CLASSIC, 12, 28, 96, 20
+    PUSHBUTTON "Campaign", ID_CAMPAIGN, 120, 28, 96, 20
+    LTEXT "Original rules", -1, 12, 53, 98, 15
+    LTEXT "Bank gold and buy perks", -1, 120, 53, 105, 18
+END
+ID_CAMP DIALOGEX 0, 0, 252, 131
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rogue Campaign"
+FONT 10, "Segoe UI"
+BEGIN
+    LTEXT "", ID_BALANCE, 12, 8, 225, 13
+    LTEXT "Bank your gold when a run ends. Perks apply at the start of each new run.", -1, 12, 24, 226, 22
+    PUSHBUTTON "", ID_HEALTH, 12, 50, 227, 20
+    PUSHBUTTON "", ID_FOOD, 12, 74, 227, 20
+    DEFPUSHBUTTON "Enter dungeon", IDOK, 139, 103, 100, 20
+    PUSHBUTTON "Back", IDCANCEL, 12, 103, 56, 20
+END

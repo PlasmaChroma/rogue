@@ -135,8 +135,10 @@ OPTION	optlist[] = {
 		 fruit,		put_str,	get_str		},
     {"autosearch", "Maximum Autosearch (x)",
 		 &max_autosearch, put_search_limit, get_search_limit		},
+#ifndef ROGUE_WIN_SCREEN
     {"file",	 "Save file",
 		 file_name,	put_str,	get_str		},
+#endif
 #ifdef ROGUE_SOUND
     {"volume",	 "Master volume",
 		 &slider_volume,	put_slider,	get_slider	},
@@ -296,11 +298,6 @@ save_opts_file()
     fprintf(fp, "# Rogue options kept between games\n");
     for (OPTION *op = optlist; op < optlist + NUM_OPTS; ++op)
     {
-#ifdef ROGUE_WIN_SCREEN
-        if (op->o_opt == file_name)
-            fprintf(fp, "file=%s\n", save_default());
-        else
-#endif
         if (op->o_putfunc == put_str)
 	    fprintf(fp, "%s=%s\n", op->o_name, (char *)op->o_opt);
         else if (op->o_putfunc == put_search_limit)
@@ -707,13 +704,6 @@ opt_activate(int row)
 	inv_type = (inv_type + 1) % (INV_CLEAR + 1);
     else if (op->o_putfunc == put_mdepth)
 	mdepth_next();
-    else if (op->o_opt == (void *) file_name)
-    {
-        char path[MAXSTR];
-        strcpy(path, file_name);
-        if (rogue_choose_save_file(path, sizeof path))
-            select_save_destination(path);
-    }
     else if (op->o_putfunc == put_search_limit)
     {
         wmove(hw, row, opt_value_col(op));
@@ -1129,6 +1119,13 @@ parse_opts(char *str)
 
     while (*str)
     {
+#ifdef ROGUE_WIN_SCREEN
+        if (strncmp(str, "file=", 5) == 0) {
+            str += strcspn(str, ",");
+            if (*str) ++str;
+            continue;
+        }
+#endif
 	/*
 	 * Get option name
 	 */

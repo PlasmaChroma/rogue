@@ -252,11 +252,21 @@ on monsters are white, excellent hits are yellow, and hits the player takes
 are red. Arrows and bolts glide along their grid paths, including bounces.
 Routine messages appear without a pause and stay available in history.
 
-Closing the game window saves the run. Launch Rogue again with no arguments
-to resume from the default save (`Documents\Rogue\rogue.save`, or
-the path set by `ROGUEOPTS=file=...`). A successful resume consumes the save,
-just like a manual restore. To start fresh, run `rogue.exe -n`. An existing
-save stays in place, so use `S` to choose another file for that new run.
+At startup choose **Classic** (`Documents\Rogue\rogue.save`) or **Campaign**
+(`Documents\Rogue\campaign.save`). Each mode resumes its own checkpoint.
+Loading keeps the checkpoint on disk. A new run, every 100 completed turns,
+pressing `S` to save and exit, and closing the window all write checkpoints.
+Rogue flushes a temporary file before replacing the previous save. After an
+unexpected exit, select the same mode to resume. Death, victory, and confirmed
+quit retire that run's checkpoint.
+
+Campaign banks the gold you carry when a run ends (after the usual death
+penalty, before victory item sales). Closing and resuming continue the same run.
+The campaign shop sells three ranks each of +2 starting/max HP and +200 starting
+food. HP ranks cost 100/200/300 gold and food ranks cost 75/150/225. Purchases
+apply to future new characters. The wallet and perks live in `campaign-bank.ini`
+beside the checkpoints. Campaign characters do not enter the Classic leaderboard.
+
 If Rogue is already running, launching it again brings the existing window forward.
 
 The Windows build uses the Windows SDK and needs no third-party rendering

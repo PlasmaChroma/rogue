@@ -35,37 +35,51 @@ static int save_check(int restore_name)
     CHECK(_mkdir(dir) == 0 && _chdir(dir) == 0);
     strcpy(home, ".\\");
     strcpy(file_name, "initial.save");
-    remember_save_default();
+    selected_mode = MODE_CLASSIC;
     CHECK(!prepare_close_save());
-    select_save_destination("chosen.save");
+    strcpy(file_name, "rogue.save");
     strcpy(whoami, "Dragon King Leviathan");
     save_opts_file();
     strcpy(whoami, "Old save name");
     stdscr = newwin(LINES, COLS, 0, 0);
     CHECK(stdscr != NULL);
     init_materials();
-    CHECK(save_on_close() == NULL);
+    checkpoint_turn(TRUE);
     CHECK(GetFileAttributesA("initial.save") == INVALID_FILE_ATTRIBUTES);
-    CHECK(save_on_close() != NULL); /* An existing save requires confirmation. */
-    FILE *fp = fopen("chosen.save", "rb");
+    purse = 1234;
+    for (int i = 0; i < 99; ++i) checkpoint_turn(FALSE);
+    FILE *before = fopen("rogue.save", "rb");
+    CHECK(before != NULL);
+    size_t len0 = strlen(version) + 1;
+    CHECK(encread(header, len0, before) == len0 && encread(header, 80, before) == 80);
+    CHECK(rs_restore_file(before) == 0 && purse != 1234);
+    fclose(before);
+    purse = 1234;
+    checkpoint_turn(FALSE);
+    FILE *fp = fopen("rogue.save", "rb");
     CHECK(fp != NULL);
-    if (restore_name) {
+    {
         size_t len = strlen(version) + 1;
         CHECK(encread(header, len, fp) == len && strcmp(header, version) == 0);
         CHECK(encread(header, 80, fp) == 80);
         strcpy(whoami, "Fresh process");
-        CHECK(rs_restore_file(fp) == 0 && strcmp(whoami, "Old save name") == 0);
-        strcpy(file_name, "explicit-restore.save");
+        CHECK(rs_restore_file(fp) == 0 && purse == 1234 && strcmp(whoami, "Old save name") == 0);
+
         char env[] = "file=other.save";
         apply_play_options(env);
         CHECK(strcmp(whoami, "Dragon King Leviathan") == 0);
-        CHECK(strcmp(file_name, "explicit-restore.save") == 0);
+        CHECK(strcmp(file_name, "rogue.save") == 0);
         save_opts_file();
         load_opts_file(TRUE);
-        CHECK(strcmp(file_name, "chosen.save") == 0);
+        CHECK(strcmp(file_name, "rogue.save") == 0);
     }
     fclose(fp);
-    CHECK(remove("chosen.save") == 0 && remove("rogue-options.ini") == 0);
+    HANDLE lock = CreateFileA("rogue.save", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(lock != INVALID_HANDLE_VALUE && save_on_close() != NULL);
+    CloseHandle(lock);
+    CHECK(save_on_close() == NULL);
+    finish_mode_run(file_name, purse);
+    CHECK(!prepare_close_save() && remove("rogue-options.ini") == 0);
     CHECK(_chdir("..") == 0 && _rmdir(dir) == 0);
     return 0;
 }

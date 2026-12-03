@@ -1,0 +1,7 @@
+#define ID_MODE 201
+#define ID_CAMP 202
+#define ID_CLASSIC 1001
+#define ID_CAMPAIGN 1002
+#define ID_BALANCE 1003
+#define ID_HEALTH 1004
+#define ID_FOOD 1005

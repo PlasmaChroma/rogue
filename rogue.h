@@ -11,6 +11,9 @@
  */
 
 #include "extern.h"
+#ifdef ROGUE_WIN_SCREEN
+#include "windows/game_mode.h"
+#endif
 
 /*
  * Sound effects (sound/sound.h).  Builds without ROGUE_SOUND, such as the
@@ -659,9 +662,7 @@ int	save(int which);
 void	save_file(FILE *savef);
 #ifdef ROGUE_WIN_SCREEN
 bool	prepare_close_save(void);
-void remember_save_default(void);
-void select_save_destination(const char *path);
-const char *save_default(void);
+void checkpoint_turn(bool initial);
 const char *save_on_close(void);
 #endif
 void	save_game();

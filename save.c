@@ -19,6 +19,7 @@
 #ifdef ROGUE_WIN_SCREEN
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <io.h>
 #endif
 #include <curses.h>
 #include "console.h"
@@ -60,24 +61,6 @@ write_save(FILE *savef)
 }
 
 #ifdef ROGUE_WIN_SCREEN
-static char default_save_path[MAXSTR];
-
-void remember_save_default(void)
-{
-    strcpy(default_save_path, file_name);
-}
-
-void select_save_destination(const char *path)
-{
-    strcpy(file_name, path);
-    remember_save_default();
-}
-
-const char *save_default(void)
-{
-    return default_save_path;
-}
-
 bool
 prepare_close_save(void)
 {
@@ -91,13 +74,12 @@ save_on_close(void)
     char temporary[MAXSTR];
 
     if (!*file_name)
-	return "No save path is configured. Use S to choose a save file.";
-    int length = snprintf(temporary, sizeof(temporary), "%s.%lu.tmp",
-			  file_name, (unsigned long)GetCurrentProcessId());
+	return "No save slot is configured.";
+    int length = snprintf(temporary, sizeof(temporary), "%s.checkpoint.tmp", file_name);
     if (length < 0 || (size_t)length >= sizeof(temporary))
-	return "The save path is too long. Use S to choose another save file.";
+	return "The save path is too long.";
 
-    FILE *savef = fopen(temporary, "wbx");
+    FILE *savef = fopen(temporary, "wb");
     if (savef == NULL)
 	return "Could not create a temporary save. The game is still open.";
 
@@ -112,6 +94,8 @@ save_on_close(void)
     count = repeat_count;
     running = was_running;
     to_death = was_fighting;
+    if (fflush(savef) != 0 || _commit(_fileno(savef)) != 0)
+        written = FALSE;
     if (fclose(savef) != 0)
 	written = FALSE;
     if (!written)
@@ -120,16 +104,32 @@ save_on_close(void)
 	return "Could not write the save. The game is still open.";
     }
 
-    if (!MoveFileExA(temporary, file_name, MOVEFILE_WRITE_THROUGH))
-    {
-	DWORD error = GetLastError();
-	remove(temporary);
-	if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)
-	    return "A save already exists. Use S to choose another file or confirm an overwrite.";
-	return "Could not move the save into place. The game is still open.";
+    /* Older manual saves were marked read-only. */
+    DWORD attrs = GetFileAttributesA(file_name);
+    int readonly = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY);
+    if (readonly)
+        SetFileAttributesA(file_name, attrs & ~FILE_ATTRIBUTE_READONLY);
+    if (!MoveFileExA(temporary, file_name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (readonly) SetFileAttributesA(file_name, attrs);
+        remove(temporary);
+        return "Could not replace the checkpoint. The previous save is intact.";
     }
     return NULL;
 }
+
+void checkpoint_turn(bool initial)
+{
+    static unsigned elapsed;
+    static bool reported;
+    if (!initial && ++elapsed < 100)
+        return;
+    elapsed = 0;
+    const char *error = save_on_close();
+    if (error && !reported)
+        msg("Autosave failed: %s", error);
+    reported = error != NULL;
+}
+
 #endif
 
 /*
@@ -140,6 +140,13 @@ save_on_close(void)
 void
 save_game()
 {
+#ifdef ROGUE_WIN_SCREEN
+    if (selected_mode != MODE_NONE) {
+        const char *error = save_on_close();
+        if (error) { msg("%s", error); return; }
+        my_exit(0);
+    }
+#endif
     FILE *savef;
     int c;
     auto char buf[MAXSTR];
@@ -231,6 +238,12 @@ auto_save(int sig)
     NOOP(sig);
 
     md_ignoreallsignals();
+#ifdef ROGUE_WIN_SCREEN
+    if (selected_mode != MODE_NONE) {
+        const char *error = save_on_close();
+        exit(error ? 1 : 0);
+    }
+#endif
     if (file_name[0] != '\0' && ((savef = fopen(file_name, "w")) != NULL ||
 	(md_unlink_open_file(file_name, savef) >= 0 && (savef = fopen(file_name, "w")) != NULL)))
 	    save_file(savef);
@@ -354,7 +367,11 @@ restore(char *file, char **envp)
 	goto bad_save;
     }
 
-    /* Consume a valid save immediately before starting play. */
+#ifdef ROGUE_WIN_SCREEN
+    fclose(inf);
+    inf = NULL;
+#else
+    /* Traditional Unix restores consume the checkpoint. */
 #ifdef MASTER
     if (wizard)
 	fclose(inf);
@@ -372,6 +389,7 @@ restore(char *file, char **envp)
 	    goto bad_save;
 	}
     }
+#endif
     mpos = 0;
     clearok(stdscr, TRUE);
 	md_tstpresume();

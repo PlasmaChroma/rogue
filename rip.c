@@ -246,6 +246,9 @@ death(char monst)
     SOUND(SND_DEATH);
     signal(SIGINT, SIG_IGN);
     purse -= purse / 10;
+#ifdef ROGUE_WIN_SCREEN
+    finish_mode_run(file_name, purse);
+#endif
     signal(SIGINT, leave);
     clear();
     killer = killname(monst, FALSE);
@@ -316,6 +319,9 @@ total_winner()
 
     AMBIENCE(0);
     SOUND(SND_WIN);
+#ifdef ROGUE_WIN_SCREEN
+    finish_mode_run(file_name, purse);
+#endif
     clear();
     standout();
     addstr("                                                               \n");

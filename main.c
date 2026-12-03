@@ -61,12 +61,7 @@ main(int argc, char **argv, char **envp)
     strcat(file_name, "rogue.save");
 
     load_opts_file(TRUE);	/* saved options; ROGUEOPTS wins */
-#ifdef ROGUE_WIN_SCREEN
-    char old_default[MAXSTR];
-    snprintf(old_default, sizeof old_default, "%srogue.save", documents);
-    if (_stricmp(file_name, old_default) == 0)
-        snprintf(file_name, MAXSTR, "%srogue.save", home);
-#endif
+
     if ((env = getenv("ROGUEOPTS")) != NULL)
 	parse_opts(env);
     if (whoami[0] == '\0')
@@ -123,10 +118,19 @@ main(int argc, char **argv, char **envp)
     atexit(snd_shutdown);
 #endif
 #ifdef ROGUE_WIN_SCREEN
-    remember_save_default();
+    if (!choose_game_mode(home, file_name, MAXSTR))
+        return 0;
     bool resume = prepare_close_save();
-    char *restore_path = argc == 2 && strcmp(argv[1], "-n") != 0 ? argv[1] :
-                         argc == 1 && resume ? "-r" : NULL;
+    if (argc == 2 && strcmp(argv[1], "-n") == 0 && resume) {
+        rogue_console_prompt("This mode has a checkpoint. Resume and quit that run before starting another.");
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "-n") && strcmp(argv[1], "-r") &&
+        _stricmp(argv[1], file_name)) {
+        rogue_console_prompt("The requested path does not match the selected mode's save slot.");
+        return 1;
+    }
+    char *restore_path = resume || (argc == 2 && !strcmp(argv[1], "-r")) ? "-r" : NULL;
     if (restore_path != NULL)
 	if (!restore(restore_path, envp))
 	{
@@ -148,7 +152,12 @@ main(int argc, char **argv, char **envp)
 
     initscr();				/* Start up cursor package */
     init_probs();			/* Set up prob tables for objects */
-    init_player();			/* Set up initial player stats */
+    init_player();
+#ifdef ROGUE_WIN_SCREEN
+    pstats.s_hpt += campaign_health_bonus();
+    max_hp += campaign_health_bonus();
+    food_left += campaign_food_bonus();
+#endif			/* Set up initial player stats */
     init_names();			/* Set up names of scrolls */
     init_colors();			/* Set up colors of potions */
     init_stones();			/* Set up stone settings of rings */
@@ -306,14 +315,25 @@ playit()
     apply_play_options(getenv("ROGUEOPTS"));
 
 
+#ifdef ROGUE_WIN_SCREEN
+    if (selected_mode == MODE_CAMPAIGN)
+        noscore = TRUE;
+#endif
     oldpos = hero;
     oldrp = roomin(&hero);
 #ifdef ROGUE_WIN_SCREEN
     rogue_set_close_handler(save_on_close);
 #endif
     AMBIENCE(level);			/* new game or restored save */
-    while (playing)
-	command();			/* Command execution */
+#ifdef ROGUE_WIN_SCREEN
+    if (!prepare_close_save()) checkpoint_turn(TRUE);
+#endif
+    while (playing) {
+        command();
+#ifdef ROGUE_WIN_SCREEN
+        checkpoint_turn(FALSE);
+#endif
+    }
     endit(0);
 }
 
@@ -339,6 +359,10 @@ quit(int sig)
     if (readchar() == 'y')
     {
 	signal(SIGINT, leave);
+#ifdef ROGUE_WIN_SCREEN
+        rogue_set_close_handler(NULL);
+        finish_mode_run(file_name, purse);
+#endif
 	clear();
 	mvprintw(LINES - 2, 0, "You quit with %d gold pieces", purse);
 	move(LINES - 1, 0);
