@@ -1,9 +1,9 @@
 /*
  * music.c -- procedural background music; see music.h.
  *
- * A slow composer picks chords (a random walk over a short list per mood)
- * and plays them as a dark, driven pad -- some strummed -- over a low
- * pedal drone and a sine bass; above that a
+ * A slow composer plays chords from a progression that grows variations
+ * of itself (see Progressions), as a dark, driven pad -- some strummed --
+ * over a low pedal drone and a sine bass; above that a
  * melody wanders the mode's scale in phrases with rests, landing on chord
  * tones on strong beats.  Singing bowls (Vessel, vessel_bridge.h) are in
  * every mood: a rubbed bowl sings each chord's root, a struck one rings
@@ -87,7 +87,8 @@ typedef struct {
     int         kind;           /* lead's body: MODAL_* or BOWL() */
     float       hard, decay, tone, bright;
     float       mel_level;
-    int         chords[5];      /* scale degrees of chord roots */
+    int         chords[5];      /* the chord roots it uses (scale degrees);
+                                   a repeat makes that chord likelier */
     int         nchords;
     int         bars_per_chord;
     float       bell_prob;      /* per bar */
@@ -998,17 +999,251 @@ static const float seventh_prob[4] = { 0.25f, 0.35f, 0.25f, 0.10f };
 static const float strum_prob[4]   = { 0.45f, 0.40f, 0.35f, 0.30f };
 #define DRONE_PEDAL 0.9f            /* the pedal's level, of the pad's */
 
-static void
-new_chord(const mood_info *mi, int force_tonic)
+/* ------------------------------------------------------------------ */
+/* Progressions                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A mood's chords come from a short progression, the trunk: PROG_LEN
+ * chord roots (scale degrees), the first always the home chord.  From it
+ * grows a small tree of variations, two under each, each made from the
+ * one above by one change:
+ *   PV_RETRO    played backwards (after the home chord)
+ *   PV_SHIFT    moved up the scale
+ *   PV_MIRROR   turned upside down within its range
+ *   PV_NUDGE    a chord or two moved a step, a third or a fourth
+ *   PV_SHUFFLE  the same chords in a new order
+ * A chord the mood doesn't use is moved to the nearest one it does, so
+ * every variation keeps the mood's colour, and no chord follows itself.
+ *
+ * Each time round, the next variation down a path through the tree plays;
+ * after the mood's last level it comes back to the trunk, and sometimes
+ * takes a new path.  Now and then one chord of the trunk itself changes
+ * and the tree grows again from it with the same changes, so the music
+ * drifts without losing its shape.  Deeper moods use fewer levels and
+ * drift less: they stay closer to one hypnotic progression.
+ */
+
+#define PROG_LEN    4
+#define PROG_LEVELS 3
+#define PROG_NODES  ((2 << PROG_LEVELS) - 1)    /* trunk + 2 + 4 + 8 */
+
+enum { PV_RETRO, PV_SHIFT, PV_MIRROR, PV_NUDGE, PV_SHUFFLE, PV_KINDS };
+
+typedef struct {
+    signed char   deg[PROG_LEN];
+    unsigned char kind;                 /* PV_*: how it came from its parent */
+    unsigned long seed;                 /* and with which dice */
+} prog_node;
+
+static prog_node prog[PROG_NODES];      /* [0] the trunk; n's children 2n+1, 2n+2 */
+static int       prog_at, prog_pos, prog_level;
+static unsigned long prog_path;         /* bit l: which child at level l + 1 */
+
+/* per mood: levels below the trunk it plays; chance, each time it comes
+   back to the trunk, of a new path and of the trunk drifting */
+static const int   prog_levels[4] = { 3, 2, 2, 1 };
+static const float prog_repath[4] = { 0.40f, 0.35f, 0.30f, 0.30f };
+static const float prog_drift[4]  = { 0.40f, 0.30f, 0.20f, 0.15f };
+
+/* the tree's own dice, so a node grows the same way again after a drift */
+static unsigned long
+prog_rand(unsigned long *s)
 {
-    int deg = chord_deg, tries = 0, k, notes;
+    unsigned long x = *s;
+
+    x ^= (x << 13) & 0xFFFFFFFFUL;
+    x ^= x >> 17;
+    x ^= (x << 5) & 0xFFFFFFFFUL;
+    return *s = x ? x : 1;
+}
+
+static int
+deg_wrap(int d)
+{
+    return (d % 7 + 7) % 7;
+}
+
+/* steps apart on the circle of 7 degrees */
+static int
+deg_dist(int a, int b)
+{
+    int d = deg_wrap(a - b);
+
+    return d < 7 - d ? d : 7 - d;
+}
+
+/*
+ * The mood's chord nearest d, other than not1 and not2 (-1: none); ties
+ * go by the dice.
+ */
+static int
+prog_snap(const mood_info *mi, int d, int not1, int not2, unsigned long *s)
+{
+    int k, best = -1, bestd = 8, ties = 0;
+
+    d = deg_wrap(d);
+    for (k = 0; k < mi->nchords; k++) {
+        int c = mi->chords[k], dd = deg_dist(c, d);
+        if (c == not1 || c == not2 || c == best)
+            continue;
+        if (dd < bestd) {
+            best = c;
+            bestd = dd;
+            ties = 1;
+        } else if (dd == bestd && prog_rand(s) % (unsigned long)++ties == 0)
+            best = c;
+    }
+    return best >= 0 ? best : d;
+}
+
+/* every chord the mood's, none twice running (nor the last on the home chord) */
+static void
+prog_fix(const mood_info *mi, signed char *deg, unsigned long *s)
+{
+    int i;
+
+    deg[0] = 0;
+    for (i = 1; i < PROG_LEN; i++)
+        deg[i] = (signed char)prog_snap(mi, deg[i], deg[i - 1],
+                                        i == PROG_LEN - 1 ? 0 : -1, s);
+}
+
+/* step sizes for a nudge, in degrees, and how often each is taken */
+static const signed char nudge_step[6]   = { 1, -1, 2, -2, 3, -3 };
+static const unsigned char nudge_odds[6] = { 3, 3, 2, 2, 4, 4 };
+
+static int
+prog_nudge(int d, unsigned long *s)
+{
+    unsigned long r = prog_rand(s) % 18;
+    int k;
+
+    for (k = 0; k < 5 && r >= nudge_odds[k]; k++)
+        r -= nudge_odds[k];
+    return d + nudge_step[k];
+}
+
+static void
+prog_grow(const mood_info *mi, prog_node *child, const prog_node *parent)
+{
+    signed char *d = child->deg;
+    unsigned long s = child->seed;
+    int i, lo = 7, hi = -1, k, moved = 0;
+
+    memcpy(d, parent->deg, sizeof child->deg);
+    switch (child->kind) {
+    case PV_RETRO:
+        for (i = 1; i < PROG_LEN - i; i++) {
+            signed char t = d[i];
+            d[i] = d[PROG_LEN - i];
+            d[PROG_LEN - i] = t;
+        }
+        break;
+    case PV_SHIFT:
+        k = 1 + (int)(prog_rand(&s) % 6);
+        for (i = 1; i < PROG_LEN; i++)
+            d[i] = (signed char)(d[i] + k);
+        break;
+    case PV_MIRROR:
+        for (i = 1; i < PROG_LEN; i++) {
+            lo = d[i] < lo ? d[i] : lo;
+            hi = d[i] > hi ? d[i] : hi;
+        }
+        for (i = 1; i < PROG_LEN; i++)
+            d[i] = (signed char)(lo == hi ? 7 - d[i] : lo + hi - d[i]);
+        break;
+    case PV_NUDGE:
+        while (!moved)
+            for (i = 1; i < PROG_LEN; i++)
+                if (prog_rand(&s) & 1) {
+                    d[i] = (signed char)prog_nudge(d[i], &s);
+                    moved = 1;
+                }
+        break;
+    default:                            /* PV_SHUFFLE */
+        for (i = PROG_LEN - 1; i > 1; i--) {
+            signed char t;
+            k = 1 + (int)(prog_rand(&s) % (unsigned long)i);
+            t = d[i];
+            d[i] = d[k];
+            d[k] = t;
+        }
+        break;
+    }
+    prog_fix(mi, d, &s);
+}
+
+/* grow every variation from the trunk; one that comes out the same as its
+   parent tries the next kind of change */
+static void
+prog_grow_all(const mood_info *mi)
+{
+    int n, t;
+
+    for (n = 1; n < PROG_NODES; n++)
+        for (t = 0; t < PV_KINDS; t++) {
+            prog_grow(mi, &prog[n], &prog[(n - 1) / 2]);
+            if (memcmp(prog[n].deg, prog[(n - 1) / 2].deg, PROG_LEN) != 0)
+                break;
+            prog[n].kind = (unsigned char)((prog[n].kind + 1) % PV_KINDS);
+        }
+}
+
+/* a new trunk and tree for the mood, played from its start */
+static void
+prog_new(const mood_info *mi)
+{
+    unsigned long s = xrand() | 1;
+    int i, n;
+
+    for (i = 1; i < PROG_LEN; i++)
+        prog[0].deg[i] = (signed char)mi->chords[xrand() % (unsigned long)mi->nchords];
+    prog_fix(mi, prog[0].deg, &s);
+    for (n = 1; n < PROG_NODES; n++) {
+        prog[n].kind = (unsigned char)(xrand() % PV_KINDS);
+        prog[n].seed = xrand() | 1;
+    }
+    prog_grow_all(mi);
+    prog_path = xrand();
+    prog_at = prog_pos = prog_level = 0;
+}
+
+/* the next chord root, as a scale degree */
+static int
+prog_next(const mood_info *mi)
+{
+    int m = (int)(mi - moods), l, i;
+
+    if (prog_pos == PROG_LEN) {
+        prog_pos = 0;
+        if (++prog_level > prog_levels[m]) {    /* back to the trunk */
+            prog_level = 0;
+            if (frand() < prog_repath[m])
+                prog_path = xrand();
+            if (frand() < prog_drift[m]) {
+                unsigned long s = xrand() | 1;
+                i = 1 + (int)(xrand() % (PROG_LEN - 1));
+                prog[0].deg[i] = (signed char)prog_nudge(prog[0].deg[i], &s);
+                prog_fix(mi, prog[0].deg, &s);
+                prog_grow_all(mi);
+            }
+        }
+        for (prog_at = 0, l = 0; l < prog_level; l++)
+            prog_at = 2 * prog_at + 1 + (int)((prog_path >> l) & 1);
+    }
+    return prog[prog_at].deg[prog_pos++];
+}
+
+static void
+new_chord(const mood_info *mi, int fresh)
+{
+    int deg, k, notes;
     float level;
 
-    if (force_tonic)
-        deg = 0;
-    else
-        while (deg == chord_deg && tries++ < 8)
-            deg = mi->chords[xrand() % (unsigned long)mi->nchords];
+    if (fresh)                          /* a new mood: a new progression */
+        prog_new(mi);
+    deg = prog_next(mi);
     chord_deg = deg;
     mi->harmony->release();
     notes = frand() < seventh_prob[mi - moods] ? 4 : 3;

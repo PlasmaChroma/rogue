@@ -306,8 +306,33 @@ and it costs about 0.3% of one core.
 The **Music depth** option holds one of these moods on every level instead
 (see In-game settings).
 
-Chords change every 2 or 4 bars by a random walk over each mood's short list,
-sometimes with the 7th added. They play on a dark, gritty pad: each note is
+Chords change every 2 or 4 bars, sometimes with the 7th added. They come from
+a **progression that grows variations of itself** (the idea of a fractal
+sequencer such as Bloom, written afresh):
+
+- Each mood starts from a trunk of 4 chords, opening on the home chord, drawn
+  from the mood's short list of chords.
+- Below it grows a tree of variations, two under each, each made from the one
+  above by one change: backwards, moved up the scale, mirrored, a chord or two
+  nudged by a step, third or fourth, or reordered. Any chord the mood doesn't
+  use moves to the nearest one it does, and no chord follows itself.
+- Each time round the next variation down a path plays, and after the last
+  level it returns to the trunk, sometimes on a new path. Now and then one
+  trunk chord drifts and the tree regrows from it with the same changes.
+- Levels below the trunk, and the chances (per return to the trunk) of a new
+  path and of a drift:
+
+| Mood | Levels | New path | Drift |
+|---|---|---|---|
+| shallow | 3 | 40% | 40% |
+| deep | 2 | 35% | 30% |
+| abyss | 2 | 30% | 20% |
+| depths | 1 | 30% | 15% |
+
+  So the surface wanders the most and the depths circle one progression. A new
+  mood starts a new progression.
+
+The chords play on a dark, gritty pad: each note is
 two detuned band-limited saws, driven into a soft saturation, through a
 resonant lowpass that breathes on a slow LFO. Some chords are **strummed**
 (45% near the surface, down to 30% in the depths): the notes roll in up or
