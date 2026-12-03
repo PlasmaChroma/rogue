@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <io.h>
+#include "windows/checkpoint.h"
 #endif
 #include <curses.h>
 #include "console.h"
@@ -32,7 +33,7 @@ extern char version[], encstr[];
 
 static STAT sbuf;
 #ifdef ROGUE_WIN_SCREEN
-static const char swap_save_tag[] = "TAB1";
+static const char swap_save_tag[] = ROGUE_SWAP_SAVE_TAG;
 #endif
 
 static bool
@@ -42,22 +43,19 @@ write_save(FILE *savef)
     size_t version_size = strlen(version) + 1;
     snprintf(dimensions, sizeof(dimensions), "%d x %d\n", LINES, COLS);
 
+#ifdef ROGUE_WIN_SCREEN
+    long game = checkpoint_begin(savef, weapon_swap_slot());
+    if (game < 0) return FALSE;
+#endif
     if (encwrite(version, version_size, savef) != version_size ||
 	encwrite(dimensions, sizeof(dimensions), savef) != sizeof(dimensions) ||
 	rs_save_file(savef) != 0)
 	return FALSE;
 #ifdef ROGUE_WIN_SCREEN
-    char slot = weapon_swap_slot();
-    if (slot != '\0')
-    {
-	/* Older builds read the original state and ignore this trailer. */
-	char trailer[sizeof(swap_save_tag)];
-	memcpy(trailer, swap_save_tag, sizeof(trailer) - 1);
-	trailer[sizeof(trailer) - 1] = slot;
-	return encwrite(trailer, sizeof(trailer), savef) == sizeof(trailer);
-    }
-#endif
+    return checkpoint_finish(savef, game);
+#else
     return TRUE;
+#endif
 }
 
 #ifdef ROGUE_WIN_SCREEN
@@ -320,6 +318,10 @@ restore(char *file, char **envp)
 	    goto bad_save;
 	}
 
+#ifdef ROGUE_WIN_SCREEN
+    struct checkpoint checkpoint;
+    if (!checkpoint_open(inf, &checkpoint)) goto incomplete;
+#endif
     if (encread(buf, version_size, inf) != version_size)
 	goto incomplete;
     if (memcmp(buf, version, version_size) != 0)
@@ -357,7 +359,10 @@ restore(char *file, char **envp)
 	goto incomplete;
 #ifdef ROGUE_WIN_SCREEN
     char trailer[sizeof(swap_save_tag)];
-    if (encread(trailer, sizeof(trailer), inf) == sizeof(trailer) &&
+    if (checkpoint.game) {
+        if (ftell(inf) != checkpoint.game_end) goto incomplete;
+        if (checkpoint.swap) set_weapon_swap_slot(checkpoint.swap);
+    } else if (encread(trailer, sizeof(trailer), inf) == sizeof(trailer) &&
 	memcmp(trailer, swap_save_tag, sizeof(trailer) - 1) == 0)
 	set_weapon_swap_slot(trailer[sizeof(trailer) - 1]);
 #endif

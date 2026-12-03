@@ -202,6 +202,7 @@ int delwin(WINDOW *win)
 
 WINDOW *initscr(void)
 {
+    if (!ended && stdscr) return stdscr;
     stdscr = newwin(LINES, COLS, 0, 0);
     curscr = newwin(LINES, COLS, 0, 0);
     if (stdscr == NULL || curscr == NULL) {

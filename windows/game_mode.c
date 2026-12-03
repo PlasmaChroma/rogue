@@ -5,7 +5,8 @@
 #include <errno.h>
 #include <io.h>
 #include "game_mode.h"
-#include "mode_ids.h"
+#include "mode_picker.h"
+#include "curses.h"
 
 enum game_mode selected_mode;
 static char profile_path[1024];
@@ -47,52 +48,6 @@ static int store_profile(HWND owner, struct profile p)
     return 0;
 }
 
-static void show_perk(HWND dlg, int id, const char *label, int rank, int unit)
-{
-    char text[100];
-    if (rank == 3) snprintf(text, sizeof text, "%s  (rank 3/3)", label);
-    else snprintf(text, sizeof text, "%s  (rank %d/3)  -  %d gold", label, rank, unit * (rank + 1));
-    SetDlgItemTextA(dlg, id, text);
-    EnableWindow(GetDlgItem(dlg, id), rank < 3 && camp.bank >= unit * (rank + 1));
-}
-
-static void refresh_shop(HWND dlg)
-{
-    char text[64];
-    snprintf(text, sizeof text, "Banked gold: %d", camp.bank);
-    SetDlgItemTextA(dlg, ID_BALANCE, text);
-    show_perk(dlg, ID_HEALTH, "+2 starting and maximum HP", camp.health, 100);
-    show_perk(dlg, ID_FOOD, "+200 starting food", camp.food, 75);
-}
-
-static INT_PTR CALLBACK mode_dialog(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
-{
-    if (msg == WM_INITDIALOG) {
-        if (GetDlgItem(dlg, ID_BALANCE)) refresh_shop(dlg);
-        return TRUE;
-    }
-    if (msg == WM_CLOSE) { EndDialog(dlg, IDCANCEL); return TRUE; }
-    if (msg != WM_COMMAND) return FALSE;
-    int id = LOWORD(wp);
-    if (id == ID_HEALTH || id == ID_FOOD) {
-        struct profile next = camp;
-        int *rank = id == ID_HEALTH ? &next.health : &next.food;
-        int cost = (id == ID_HEALTH ? 100 : 75) * (*rank + 1);
-        if (*rank < 3 && next.bank >= cost) {
-            next.bank -= cost;
-            ++*rank;
-            store_profile(dlg, next);
-            refresh_shop(dlg);
-        }
-        return TRUE;
-    }
-    if (id == ID_CLASSIC || id == ID_CAMPAIGN || id == IDOK || id == IDCANCEL) {
-        EndDialog(dlg, id);
-        return TRUE;
-    }
-    return FALSE;
-}
-
 static int retire_slot(const char *slot)
 {
     DWORD attrs = GetFileAttributesA(slot);
@@ -104,20 +59,37 @@ static int retire_slot(const char *slot)
 
 int choose_game_mode(const char *folder, char *slot, size_t size)
 {
+    char classic[1024], campaign_path[1024];
+    if (snprintf(classic, sizeof classic, "%srogue.save", folder) >= (int)sizeof classic ||
+        snprintf(campaign_path, sizeof campaign_path, "%scampaign.save", folder) >= (int)sizeof campaign_path ||
+        snprintf(profile_path, sizeof profile_path, "%scampaign-bank.ini", folder) >= (int)sizeof profile_path)
+        return 0;
+    int available = load_profile(campaign_path);
+    initscr();
+    int shop = 0;
     for (;;) {
-        INT_PTR id = DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(ID_MODE), NULL, mode_dialog, 0);
-        if (id != ID_CLASSIC && id != ID_CAMPAIGN) return 0;
-        int campaign = id == ID_CAMPAIGN;
-        if (snprintf(slot, size, "%s%s", folder, campaign ? "campaign.save" : "rogue.save") >= (int)size)
+        int id = run_mode_picker(classic, campaign_path, available, camp.active, camp.bank,
+                                 camp.health, camp.food, shop);
+        if (id == PICK_EXIT) return 0;
+        if (id == PICK_SHOP || id == PICK_BACK) {
+            shop = id == PICK_SHOP;
+            continue;
+        }
+        if (id == PICK_HEALTH || id == PICK_FOOD) {
+            struct profile next = camp;
+            int *rank = id == PICK_HEALTH ? &next.health : &next.food;
+            int cost = (id == PICK_HEALTH ? 100 : 75) * (*rank + 1);
+            if (*rank < 3 && next.bank >= cost) {
+                next.bank -= cost;
+                ++*rank;
+                store_profile(mode_picker_window(), next);
+            }
+            continue;
+        }
+        int campaign = id == PICK_CAMPAIGN;
+        if (snprintf(slot, size, "%s", campaign ? campaign_path : classic) >= (int)size)
             return 0;
         if (campaign) {
-            if (snprintf(profile_path, sizeof profile_path, "%scampaign-bank.ini", folder) >= sizeof profile_path ||
-                !load_profile(slot)) {
-                MessageBoxA(NULL, "Could not read the campaign profile.", "Rogue", MB_ICONERROR);
-                return 0;
-            }
-            if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(ID_CAMP), NULL, mode_dialog, 0) != IDOK)
-                continue;
             if (!camp.active) {
                 /* Recover a completed settlement if shutdown preceded slot removal. */
                 if (!retire_slot(slot)) {

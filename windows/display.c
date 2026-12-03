@@ -3,6 +3,7 @@
 #include <windowsx.h>
 
 #include "display.h"
+#include "mode_picker.h"
 #include "render_internal.h"
 
 #include <limits.h>
@@ -14,6 +15,7 @@
 static struct render_view view = {.player_row = -1, .player_col = -1, .confirm_item = -1};
 const struct render_view *const current_view = &view;
 static HWND window;
+HWND mode_picker_window(void) { return window; }
 static const WCHAR window_class[] = L"RogueCellDisplay";
 static const WCHAR instance_mutex[] = L"Local\\Rogue.RogueCellDisplay.Instance";
 static int cursor_row, cursor_col, cursor_visible;
@@ -469,29 +471,11 @@ static void draw_mouse_look(HDC dc, struct grid_layout grid, int baseline)
                 &bounds, hover_label, (UINT)strlen(hover_label), NULL);
 }
 
-static void paint(HWND hwnd)
+static void paint_game(HDC dc, RECT client)
 {
-    PAINTSTRUCT paint_info;
-    RECT client;
-    HDC target = BeginPaint(hwnd, &paint_info);
-    GetClientRect(hwnd, &client);
-    if (client.right <= 0 || client.bottom <= 0) {
-        EndPaint(hwnd, &paint_info);
-        return;
-    }
-
-    HDC buffer = CreateCompatibleDC(target);
-    HBITMAP bitmap = buffer ?
-        CreateCompatibleBitmap(target, client.right, client.bottom) : NULL;
-    HGDIOBJ old_bitmap = bitmap ? SelectObject(buffer, bitmap) : NULL;
-    HDC dc = old_bitmap ? buffer : target;
     struct grid_layout grid = grid_layout(client);
     int width = grid.width, height = grid.height;
     int left = grid.left, top = grid.top;
-    HBRUSH fill = CreateSolidBrush(background);
-    FillRect(dc, &client, fill);
-    DeleteObject(fill);
-
     // A positive GDI height includes the font's internal leading.
     HFONT font = CreateFontW(height - 4, width, 0, 0, FW_NORMAL, FALSE, FALSE,
                             FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -580,6 +564,32 @@ static void paint(HWND hwnd)
         SelectObject(dc, old_font);
     if (font)
         DeleteObject(font);
+}
+
+static void paint(HWND hwnd)
+{
+    PAINTSTRUCT paint_info;
+    RECT client;
+    HDC target = BeginPaint(hwnd, &paint_info);
+    GetClientRect(hwnd, &client);
+    if (client.right <= 0 || client.bottom <= 0) {
+        EndPaint(hwnd, &paint_info);
+        return;
+    }
+
+    HDC buffer = CreateCompatibleDC(target);
+    HBITMAP bitmap = buffer ?
+        CreateCompatibleBitmap(target, client.right, client.bottom) : NULL;
+    HGDIOBJ old_bitmap = bitmap ? SelectObject(buffer, bitmap) : NULL;
+    HDC dc = old_bitmap ? buffer : target;
+    HBRUSH fill = CreateSolidBrush(background);
+    FillRect(dc, &client, fill);
+    DeleteObject(fill);
+
+    if (mode_picker_active())
+        paint_mode_picker(dc, client);
+    else
+        paint_game(dc, client);
     if (old_bitmap) {
         BitBlt(target, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
         SelectObject(buffer, old_bitmap);
@@ -641,6 +651,7 @@ static int shifted_direction(WPARAM key, LPARAM data)
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM data)
 {
+    if (mode_picker_active() && mode_picker_input(hwnd, message, key, data)) return 0;
     switch (message) {
     case WM_PAINT:
         paint(hwnd);

@@ -253,12 +253,20 @@ are red. Arrows and bolts glide along their grid paths, including bounces.
 Routine messages appear without a pause and stay available in history.
 
 At startup choose **Classic** (`Documents\Rogue\rogue.save`) or **Campaign**
-(`Documents\Rogue\campaign.save`). Each mode resumes its own checkpoint.
+(`Documents\Rogue\campaign.save`). Select a dungeon preview to resume, or **New Game** for an empty
+slot. The Campaign card shows banked gold and offers **Purchase Perks** between
+runs. Click a choice, or use Tab or the arrow keys and Enter.
 Loading keeps the checkpoint on disk. A new run, every 100 completed turns,
 pressing `S` to save and exit, and closing the window all write checkpoints.
 Rogue flushes a temporary file before replacing the previous save. After an
 unexpected exit, select the same mode to resume. Death, victory, and confirmed
 quit retire that run's checkpoint.
+
+Windows checkpoints use a versioned binary container. Each named section has a
+byte length: `GAME` holds the engine's serialized run, `VIEW` holds the visible
+dungeon grid for the picker, and an optional `SWAP` records the previous weapon.
+Existing saves load directly and upgrade on their next successful save. Older
+builds cannot open a checkpoint written in the new format.
 
 Campaign banks the gold you carry when a run ends (after the usual death
 penalty, before victory item sales). Closing and resuming continue the same run.

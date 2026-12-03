@@ -33,6 +33,9 @@
 #include <string.h>
 #include <curses.h>
 #include "rogue.h"
+#ifdef ROGUE_WIN_SCREEN
+#include "windows/checkpoint.h"
+#endif
 
 /************************************************************************/
 /* Save State Code                                                      */
@@ -716,6 +719,48 @@ rs_read_coord(FILE *inf, coord *c)
 
     return(READSTAT);
 }
+
+#ifdef ROGUE_WIN_SCREEN
+/* The saved window is the final state record. Older Windows saves can have
+ * a weapon-swap tag and inventory letter following it. Read without restoring state. */
+int read_mode_preview(const char *path, unsigned char *cells, int rows, int cols)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    struct checkpoint checkpoint;
+    if (!checkpoint_open(fp, &checkpoint)) { fclose(fp); return 0; }
+    if (checkpoint.game) {
+        uint32_t dims[2];
+        size_t length = (size_t)rows * cols;
+        int valid = checkpoint.preview && checkpoint.preview_size == 8 + length &&
+            !fseek(fp, checkpoint.preview, SEEK_SET) && fread(dims, 4, 2, fp) == 2 &&
+            dims[0] == (unsigned)rows && dims[1] == (unsigned)cols &&
+            fread(cells, 1, length, fp) == length;
+        fclose(fp);
+        return valid;
+    }
+    long record = 4L * (3 + rows * cols);
+    int valid = 0;
+    const long offsets[] = {0, sizeof(ROGUE_SWAP_SAVE_TAG)};
+    for (size_t attempt = 0; attempt < 2 && !valid; ++attempt) {
+        long trailer = offsets[attempt];
+        unsigned int header[3], cell;
+        if (fseek(fp, -record - trailer, SEEK_END)) continue;
+        int i;
+        for (i = 0; i < 3; ++i)
+            if (encread((char *)&header[i], 4, fp) != 4) break;
+        if (i != 3 || header[0] != RSID_WINDOW || header[1] != (unsigned)rows ||
+            header[2] != (unsigned)cols) continue;
+        for (i = 0; i < rows * cols; ++i) {
+            if (encread((char *)&cell, 4, fp) != 4) break;
+            cells[i] = cell & A_CHARTEXT;
+        }
+        valid = i == rows * cols;
+    }
+    fclose(fp);
+    return valid;
+}
+#endif
 
 int
 rs_write_window(FILE *savef, WINDOW *win)

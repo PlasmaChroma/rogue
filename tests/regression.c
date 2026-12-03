@@ -6,6 +6,8 @@
 #include <string.h>
 #include "windows/render_internal.h"
 #include "rogue.h"
+#include "windows/mode_picker.h"
+#include "windows/checkpoint.h"
 #undef main
 extern char version[];
 
@@ -44,12 +46,39 @@ static int save_check(int restore_name)
     stdscr = newwin(LINES, COLS, 0, 0);
     CHECK(stdscr != NULL);
     init_materials();
+    mvwaddch(stdscr, 5, 17, '@');
     checkpoint_turn(TRUE);
+    unsigned char preview[24 * 80];
+    CHECK(read_mode_preview(file_name, preview, 24, 80) && preview[5*80+17] == '@');
+    struct checkpoint checkpoint;
+    FILE *sample = tmpfile();
+    CHECK(sample != NULL);
+    long game = checkpoint_begin(sample, 'b');
+    CHECK(game > 0 && fputc(42, sample) != EOF && checkpoint_finish(sample, game));
+    unsigned char extension[] = {'T','E','S','T',1,0,0,0,99};
+    CHECK(fwrite(extension, 1, sizeof extension, sample) == sizeof extension);
+    rewind(sample);
+    CHECK(checkpoint_open(sample, &checkpoint) && checkpoint.swap == 'b' && fgetc(sample) == 42);
+    CHECK(fseek(sample, 0, SEEK_END) == 0 && fputc('X', sample) != EOF);
+    rewind(sample);
+    CHECK(!checkpoint_open(sample, &checkpoint));
+    fclose(sample);
+    FILE *with_swap = fopen("legacy.save", "wb");
+    char dimensions[80] = "24 x 80";
+    CHECK(with_swap && encwrite(version, strlen(version)+1, with_swap) == strlen(version)+1 &&
+          encwrite(dimensions, sizeof dimensions, with_swap) == sizeof dimensions &&
+          rs_save_file(with_swap) == 0);
+    char trailer[] = ROGUE_SWAP_SAVE_TAG "b";
+    CHECK(with_swap && encwrite(trailer, sizeof trailer - 1, with_swap) == sizeof trailer - 1);
+    CHECK(fclose(with_swap) == 0);
+    CHECK(read_mode_preview(file_name, preview, 24, 80) && preview[5*80+17] == '@');
+    CHECK(read_mode_preview("legacy.save", preview, 24, 80) && preview[5*80+17] == '@');
+    CHECK(remove("legacy.save") == 0);
     CHECK(GetFileAttributesA("initial.save") == INVALID_FILE_ATTRIBUTES);
     purse = 1234;
     for (int i = 0; i < 99; ++i) checkpoint_turn(FALSE);
     FILE *before = fopen("rogue.save", "rb");
-    CHECK(before != NULL);
+    CHECK(before && checkpoint_open(before, &checkpoint) && checkpoint.game);
     size_t len0 = strlen(version) + 1;
     CHECK(encread(header, len0, before) == len0 && encread(header, 80, before) == 80);
     CHECK(rs_restore_file(before) == 0 && purse != 1234);
@@ -57,7 +86,7 @@ static int save_check(int restore_name)
     purse = 1234;
     checkpoint_turn(FALSE);
     FILE *fp = fopen("rogue.save", "rb");
-    CHECK(fp != NULL);
+    CHECK(fp && checkpoint_open(fp, &checkpoint) && checkpoint.game);
     {
         size_t len = strlen(version) + 1;
         CHECK(encread(header, len, fp) == len && strcmp(header, version) == 0);
@@ -84,6 +113,31 @@ static int save_check(int restore_name)
     return 0;
 }
 
+static int picker_check(void)
+{
+    char dir[96], slot[96];
+    snprintf(dir, sizeof dir, "rogue-picker-%lu-%llu", GetCurrentProcessId(), GetTickCount64());
+    CHECK(_mkdir(dir) == 0 && _chdir(dir) == 0);
+    FILE *fp = fopen("campaign-bank.ini", "w");
+    CHECK(fp && fputs("Campaign1 150 0 0 0", fp) >= 0 && fclose(fp) == 0);
+    initscr();
+    HWND hwnd = mode_picker_window();
+    /* Choose Purchase Perks, buy HP, go back, then start Campaign. */
+    int keys[] = {VK_RIGHT, VK_DOWN, VK_RETURN, VK_RETURN, VK_ESCAPE, VK_RIGHT, VK_RETURN};
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; ++i)
+        CHECK(PostMessageW(hwnd, WM_KEYDOWN, keys[i], 0));
+    CHECK(choose_game_mode("", slot, sizeof slot) && !strcmp(slot, "campaign.save"));
+    CHECK(mode_picker_window() == hwnd && campaign_health_bonus() == 2);
+    fp = fopen("campaign-bank.ini", "r");
+    int gold, hp, food, live;
+    CHECK(fp && fscanf(fp, "Campaign1 %d %d %d %d", &gold, &hp, &food, &live) == 4);
+    CHECK(gold == 50 && hp == 1 && food == 0 && live == 1);
+    fclose(fp);
+    endwin();
+    CHECK(remove("campaign-bank.ini") == 0 && _chdir("..") == 0 && _rmdir(dir) == 0);
+    return 0;
+}
+
 static int autosearch_check(void)
 {
     max_hp = 12;
@@ -102,6 +156,7 @@ static int autosearch_check(void)
 int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
+    if (!strcmp(argv[1], "picker")) return picker_check();
     if (!strcmp(argv[1], "autosearch")) return autosearch_check();
     if (!strcmp(argv[1], "motion")) return motion_check();
     if (!strcmp(argv[1], "save-destination")) return save_check(0);

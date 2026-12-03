@@ -1,6 +1,8 @@
 #ifndef ROGUE_GAME_MODE_H
 #define ROGUE_GAME_MODE_H
 
+#define ROGUE_SWAP_SAVE_TAG "TAB1"
+
 enum game_mode { MODE_NONE, MODE_CLASSIC, MODE_CAMPAIGN };
 extern enum game_mode selected_mode;
 int choose_game_mode(const char *folder, char *slot, size_t size);

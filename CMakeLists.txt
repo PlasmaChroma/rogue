@@ -13,7 +13,7 @@ add_executable(rogue WIN32
     io.c list.c mach_dep.c main.c mdport.c misc.c monsters.c move.c
     new_level.c options.c pack.c passages.c potions.c rings.c rip.c rooms.c
     save.c scrolls.c state.c sticks.c things.c vers.c weapons.c wizard.c xcrypt.c
-    windows/game_mode.c windows/modes.rc windows/screen.c windows/display.c windows/sidebar.c windows/item_sprite.c windows/animation.c windows/filedialog.c
+    windows/checkpoint.c windows/game_mode.c windows/mode_picker.c windows/screen.c windows/display.c windows/sidebar.c windows/item_sprite.c windows/animation.c windows/filedialog.c
     sound/sound.c sound/mixer.c sound/dsp.c sound/music.c sound/modal.c sound/sound_win32.c
     sound/vessel_bridge.cpp ${VESSEL_SOURCES}
 )
