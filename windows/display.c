@@ -27,6 +27,8 @@ enum { sidebar_columns = 30, inventory_start_row = 10 };
 static int sidebar_offset, sidebar_wheel;
 static int command_input, direction_input, confirm_item = -1;
 static char clicked_item, clicked_hand, clicked_direction;
+/* text-screen mouse (see rogue_set_text_mouse in console.h) */
+static int text_mouse, text_row = -1, text_col = -1, text_down, text_wheel, text_wheel_acc;
 
 static const struct {
     char command;
@@ -817,6 +819,59 @@ static void click_inventory(HWND hwnd, POINT point)
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
+/* Text-screen mouse: is it on, and is a text screen (not the map) showing? */
+static int text_mouse_active(void)
+{
+    return text_mouse && !is_map_visible();
+}
+
+/* Wake whoever is waiting for a key, without dropping a real keystroke. */
+static void post_text_mouse(void)
+{
+    if (pending_key == ERR)
+        pending_key = ROGUE_MOUSE_KEY;
+}
+
+/* Track the text cell under the mouse; returns 1 if it changed. */
+static int update_text_cell(HWND hwnd, POINT point)
+{
+    RECT client;
+    GetClientRect(hwnd, &client);
+    struct grid_layout grid = grid_layout(client);
+    int x = point.x - grid.left, y = point.y - grid.top;
+    int row = -1, col = -1;
+    if (grid.width > 0 && grid.height > 0 && x >= 0 && y >= 0 &&
+        x < cols * grid.width && y < rows * grid.height) {
+        row = y / grid.height;
+        col = x / grid.width;
+    }
+    if (row == text_row && col == text_col)
+        return 0;
+    text_row = row;
+    text_col = col;
+    return 1;
+}
+
+void rogue_set_text_mouse(int enabled)
+{
+    text_mouse = enabled != 0;
+    if (text_down && window)
+        ReleaseCapture();
+    text_row = text_col = -1;
+    text_down = text_wheel = text_wheel_acc = 0;
+    if (pending_key == ROGUE_MOUSE_KEY)
+        pending_key = ERR;
+}
+
+void rogue_text_mouse(int *row, int *col, int *down, int *wheel)
+{
+    *row = text_row;
+    *col = text_col;
+    *down = text_down;
+    *wheel = text_wheel;
+    text_wheel = 0;
+}
+
 static int mouse_tile(struct grid_layout grid, POINT point)
 {
     int x = point.x - grid.left;
@@ -1069,12 +1124,22 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             tracking_mouse = TrackMouseEvent(&tracking) != 0;
         }
         mouse = point;
+        if (text_mouse_active() && update_text_cell(hwnd, point))
+            post_text_mouse();
         if (is_map_visible() && (mouse_tile(grid, mouse) != previous ||
                                  inventory_at(grid, mouse) != previous_item))
             InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     case WM_LBUTTONUP: {
         POINT point = {GET_X_LPARAM(data), GET_Y_LPARAM(data)};
+        if (text_mouse_active() || text_down) {
+            update_text_cell(hwnd, point);
+            if (text_down)
+                ReleaseCapture();
+            text_down = 0;
+            post_text_mouse();
+            return 0;
+        }
         if (confirm_item < 0)
             click_dungeon(hwnd, point);
         if (pending_key == ERR)
@@ -1082,12 +1147,36 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
         return 0;
     }
     }
+    case WM_LBUTTONDOWN:
+        if (text_mouse_active()) {
+            POINT point = {GET_X_LPARAM(data), GET_Y_LPARAM(data)};
+            update_text_cell(hwnd, point);
+            text_down = 1;
+            SetCapture(hwnd);           /* keep dragging off the window */
+            post_text_mouse();
+            return 0;
+        }
+        break;
     case WM_MOUSELEAVE:
         tracking_mouse = 0;
+        if (text_mouse_active() && !text_down && text_row >= 0) {
+            text_row = text_col = -1;
+            post_text_mouse();
+        }
         if (status_visible && !console_visible)
             InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     case WM_MOUSEWHEEL: {
+        if (text_mouse_active()) {
+            text_wheel_acc += GET_WHEEL_DELTA_WPARAM(key);
+            int notches = text_wheel_acc / WHEEL_DELTA;
+            text_wheel_acc %= WHEEL_DELTA;
+            if (notches) {
+                text_wheel += notches;
+                post_text_mouse();
+            }
+            return 0;
+        }
         if (!is_map_visible())
             break;
         POINT point = {GET_X_LPARAM(data), GET_Y_LPARAM(data)};

@@ -151,6 +151,17 @@ static const event_info events[SND_COUNT] = {
     { "win",          256, 0, 500, 5 },
 };
 
+/* combat sounds are staggered so simultaneous blows stay distinct */
+#define COMBAT_GAP_MS        140
+#define COMBAT_MAX_DELAY_MS  450
+static unsigned long combat_next;           /* earliest start for the next one */
+
+static int
+is_combat(snd_event ev)
+{
+    return ev >= SND_PLAYER_HIT && ev <= SND_MISSILE_MISS;
+}
+
 static sample        variants[SND_COUNT][MAX_VARIANTS];
 static int           nvariants[SND_COUNT];
 static int           last_variant[SND_COUNT];
@@ -716,7 +727,8 @@ void
 snd_play(snd_event ev)
 {
     const event_info *ei;
-    unsigned long now;
+    unsigned long now, start = 0;
+    long delay = 0;
     int pick, jitter;
 
     if (!running || !enabled || master == 0 ||
@@ -724,7 +736,20 @@ snd_play(snd_event ev)
         return;
     ei = &events[ev];
     now = snd_backend_millis();
-    if (last_played[ev] != 0 && now - last_played[ev] < (unsigned long)ei->min_gap_ms)
+    if (is_combat(ev)) {
+        /*
+         * A round of combat fires the player's and every monster's
+         * result within the same millisecond, and similar thuds started
+         * together blur into one.  Line them up a beat apart instead,
+         * dropping any that would lag too far behind the action.
+         */
+        start = combat_next != 0 && (long)(combat_next - now) > 0 ? combat_next : now;
+        if (start - now > COMBAT_MAX_DELAY_MS)
+            return;
+        delay = (long)(start - now) * SND_RATE / 1000;
+        combat_next = start + COMBAT_GAP_MS;
+    } else if (last_played[ev] != 0 &&
+               now - last_played[ev] < (unsigned long)ei->min_gap_ms)
         return;
     last_played[ev] = now ? now : 1;
 
@@ -741,7 +766,7 @@ snd_play(snd_event ev)
 
     snd_backend_lock();
     start_voice_locked(&variants[ev][pick], ei->gain, 0,
-                       65536L + 65536L * jitter / 100, ei->priority, 0, 0, 4096);
+                       65536L + 65536L * jitter / 100, ei->priority, 0, delay, 4096);
     snd_backend_unlock();
 }
 

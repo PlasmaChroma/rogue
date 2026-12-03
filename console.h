@@ -23,6 +23,17 @@ void rogue_begin_shot(int glyph);
 void rogue_shot_point(double row, double col, int visible);
 void rogue_end_shot(void);
 void rogue_clear_shots(void);
+/*
+ * Mouse on text screens (e.g. options).  While enabled, hovering over a
+ * new text cell, pressing/releasing the left button, or turning the
+ * wheel makes the next key read return ROGUE_MOUSE_KEY; then
+ * rogue_text_mouse() says where the mouse is (row/col -1 if off the
+ * text), whether the button is down, and how many wheel notches turned
+ * since the last call (positive = away from the user).
+ */
+#define ROGUE_MOUSE_KEY 0x1E
+void rogue_set_text_mouse(int enabled);
+void rogue_text_mouse(int *row, int *col, int *down, int *wheel);
 #else
 #define rogue_printf printf
 #define rogue_putchar putchar

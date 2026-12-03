@@ -52,6 +52,21 @@ static int	slider_get(int id);
 static void	slider_set(int id, int value);
 #endif
 
+/*
+ * On the Windows screen the sliders also take the mouse: click or drag
+ * on a bar to set it, or turn the wheel over its line.  This works from
+ * any prompt on the options screen, because every prompt reads its keys
+ * through opt_readchar().
+ */
+#if defined(ROGUE_SOUND) && defined(ROGUE_WIN_SCREEN)
+#define OPT_MOUSE
+static int	slider_active = -1;	/* optlist index being keyed, or -1 */
+static int	slider_hover = -1;	/* optlist index showing a hover hint */
+static char	opt_readchar(void);
+#else
+#define opt_readchar()	readchar()
+#endif
+
 OPTION	optlist[] = {
     {"terse",	 "Terse output",
 		 &terse,	put_bool,	get_bool	},
@@ -105,6 +120,10 @@ option()
     /*
      * Set values
      */
+#ifdef OPT_MOUSE
+    rogue_set_text_mouse(TRUE);		/* sliders work by mouse throughout */
+    slider_hover = -1;
+#endif
     wmove(hw, 0, 0);
     for (op = optlist; op <= &optlist[NUM_OPTS-1]; op++)
     {
@@ -129,6 +148,9 @@ option()
     /*
      * Switch back to original screen
      */
+#ifdef OPT_MOUSE
+    rogue_set_text_mouse(FALSE);
+#endif
 #ifdef ROGUE_SOUND
     snd_save_settings(sound_settings_file());
 #endif
@@ -233,28 +255,129 @@ put_slider(void *vp)
     wprintw(hw, "] %3d%%", value);
 }
 
+/* set a slider, clamped, letting them hear the new effects level */
+static void
+slider_change(int id, int value)
+{
+    value = value < 0 ? 0 : value > 100 ? 100 : value;
+    if (value == slider_get(id))
+	return;
+    slider_set(id, value);
+    if (id == slider_volume)
+	SOUND(SND_PICKUP);
+}
+
+/* first column of a slider's bar (just after the '[') */
+static int
+slider_bar_col(OPTION *op)
+{
+    return (int)(strlen(op->o_prompt) + strlen(op->o_name)) + 7 + 1;
+}
+
+/*
+ * draw_slider_line:
+ *	Redraw a slider's value on its own line of the options screen,
+ *	with the keyboard help if it is being edited, or what a click
+ *	would set it to if the mouse is over the bar (hover < 0: none).
+ */
+static void
+draw_slider_line(OPTION *op, int hover)
+{
+    int row = (int)(op - optlist);
+
+    wmove(hw, row, slider_bar_col(op) - 1);
+    put_slider(op->o_opt);
+#ifdef OPT_MOUSE
+    if (row == slider_active)
+	waddstr(hw, "   <- -> or click, Enter when done");
+    else if (hover >= 0)
+	wprintw(hw, "   click: %d%%", hover);
+#else
+    (void)hover;
+    waddstr(hw, "   <- -> to adjust, Enter when done");
+#endif
+    wclrtoeol(hw);
+}
+
+#ifdef OPT_MOUSE
+/*
+ * option_mouse:
+ *	The mouse moved, clicked or wheeled on the options screen: adjust
+ *	the slider under it and keep the hover hint up to date.
+ */
+static void
+option_mouse()
+{
+    OPTION *hit = NULL;
+    int row, col, down, wheel, oy, ox, bar, hover = -1, id;
+
+    getyx(hw, oy, ox);
+    rogue_text_mouse(&row, &col, &down, &wheel);
+    if (row >= 0 && row < (int) NUM_OPTS && optlist[row].o_putfunc == put_slider)
+	hit = &optlist[row];
+    if (hit != NULL)
+    {
+	id = *(int *) hit->o_opt;
+	bar = slider_bar_col(hit);
+	/* '[' means 0%; each of the 20 bar cells is another 5% */
+	if (col >= bar - 1 && col <= bar + SLIDER_STEPS)
+	    hover = col < bar ? 0 :
+		    col >= bar + SLIDER_STEPS ? 100 : (col - bar + 1) * 100 / SLIDER_STEPS;
+	if (down && hover >= 0)
+	    slider_change(id, hover);
+	if (wheel != 0)
+	    slider_change(id, slider_get(id) + wheel * 5);
+    }
+    if (slider_hover >= 0 && (hit == NULL || hit - optlist != slider_hover))
+	draw_slider_line(&optlist[slider_hover], -1);
+    slider_hover = hit != NULL ? (int)(hit - optlist) : -1;
+    if (hit != NULL)
+	draw_slider_line(hit, down ? -1 : hover);
+    wmove(hw, oy, ox);
+    wrefresh(hw);
+}
+
+/*
+ * opt_readchar:
+ *	readchar() for the options screen: handles mouse events itself
+ *	and returns only real keys.
+ */
+static char
+opt_readchar()
+{
+    char c;
+
+    while ((c = readchar()) == ROGUE_MOUSE_KEY)
+	option_mouse();
+    return c;
+}
+#endif
+
 /*
  * get_slider:
- *	Adjust a volume with the arrow keys (or h/l; H/L for big steps).
- *	Changes are heard immediately.
+ *	Adjust a volume with the arrow keys (or h/l; H/L for big steps),
+ *	or with the mouse.  Changes are heard immediately.
  */
 int
 get_slider(void *vp, WINDOW *win)
 {
+    OPTION *op;
     int id = *(int *) vp;
-    int oy, ox, value, step;
+    int oy, ox, step, retval = NORM;
 
+    for (op = optlist; op->o_opt != vp; op++)
+	continue;
     getyx(win, oy, ox);
+#ifdef OPT_MOUSE
+    slider_active = (int)(op - optlist);
+#endif
     for (;;)
     {
-	wmove(win, oy, ox);
-	put_slider(vp);
-	waddstr(win, "   <- -> to adjust, Enter when done");
-	wclrtoeol(win);
+	draw_slider_line(op, -1);
 	wmove(win, oy, ox);
 	wrefresh(win);
 	step = 0;
-	switch (readchar())
+	switch (opt_readchar())
 	{
 	    case 'h': case '<': case ',':
 		step = -5;
@@ -266,24 +389,27 @@ get_slider(void *vp, WINDOW *win)
 		step = 20;
 	    when '\n':
 	    case '\r':
-		wmove(win, oy, ox);
-		put_slider(vp);
-		wclrtoeol(win);
-		waddch(win, '\n');
-		return NORM;
+		goto done;
 	    when ESCAPE:
-		return QUIT;
+		retval = QUIT;
+		goto done;
 	    when '-':
-		return MINUS;
+		retval = MINUS;
+		goto done;
 	}
 	if (step != 0)
-	{
-	    value = slider_get(id) + step;
-	    slider_set(id, value < 0 ? 0 : value > 100 ? 100 : value);
-	    if (id == slider_volume)
-		SOUND(SND_PICKUP);	/* let them hear the new level */
-	}
+	    slider_change(id, slider_get(id) + step);
     }
+done:
+#ifdef OPT_MOUSE
+    slider_active = -1;
+#endif
+    wmove(win, oy, ox);
+    put_slider(vp);
+    wclrtoeol(win);
+    if (retval == NORM)
+	waddch(win, '\n');
+    return retval;
 }
 #endif
 
@@ -305,7 +431,7 @@ get_bool(void *vp, WINDOW *win)
     {
 	wmove(win, oy, ox);
 	wrefresh(win);
-	switch (readchar())
+	switch (opt_readchar())
 	{
 	    case 't':
 	    case 'T':
@@ -388,7 +514,7 @@ get_str(void *vopt, WINDOW *win)
     /*
      * loop reading in the string, and put it in a temporary buffer
      */
-    for (sp = buf; (c = readchar()) != '\n' && c != '\r' && c != ESCAPE;
+    for (sp = buf; (c = opt_readchar()) != '\n' && c != '\r' && c != ESCAPE;
 	wclrtoeol(win), wrefresh(win))
     {
 	if (c == -1)
@@ -465,7 +591,7 @@ get_inv_t(void *vp, WINDOW *win)
     {
 	wmove(win, oy, ox);
 	wrefresh(win);
-	switch (readchar())
+	switch (opt_readchar())
 	{
 	    case 'o':
 	    case 'O':
