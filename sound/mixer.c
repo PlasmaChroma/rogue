@@ -1,6 +1,7 @@
 /*
  * mixer.c -- voices, buses and the room reverb; see mixer.h.
  */
+#include <math.h>
 #include <string.h>
 #include "sound_backend.h"
 #include "dsp.h"
@@ -234,6 +235,24 @@ render_voice(voice *vc, int frames)
     }
 }
 
+/*
+ * The output stage: untouched up to 3/4 of full scale, then a tanh knee
+ * that bends the rest under full scale instead of clipping.  Only a rare
+ * pile-up (three blows landing at once over the music) ever reaches it.
+ */
+#define KNEE  24576.0f
+#define KNEE_SPAN  (32767.0f - KNEE)
+
+static short
+soft_limit(float x)
+{
+    if (x > KNEE)
+        x = KNEE + KNEE_SPAN * tanhf((x - KNEE) / KNEE_SPAN);
+    else if (x < -KNEE)
+        x = -KNEE - KNEE_SPAN * tanhf((-x - KNEE) / KNEE_SPAN);
+    return (short)x;
+}
+
 void
 mix_render(short *out, int frames, float master)
 {
@@ -278,8 +297,8 @@ mix_render(short *out, int frames, float master)
         }
         l *= master * 32768.0f;
         r *= master * 32768.0f;
-        out[i * 2]     = (short)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
-        out[i * 2 + 1] = (short)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+        out[i * 2]     = soft_limit(l);
+        out[i * 2 + 1] = soft_limit(r);
     }
     room_quiet = sending ? 0 : room_quiet < (1L << 30) ? room_quiet + frames : room_quiet;
 }

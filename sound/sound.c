@@ -119,6 +119,8 @@ static const float event_send = 0.25f;
 /* ambient one-shots: a little, and more the farther away they sound */
 #define AMB_SEND_NEAR 0.15f
 #define AMB_SEND_FAR  0.45f
+/* the looping beds: enough that the room around them follows the player */
+#define BED_SEND      0.20f
 /* the room's return level */
 #define ROOM_LEVEL    1.0f
 
@@ -539,7 +541,6 @@ beds_source(float *dry, float *send, int frames)
 {
     int b, i;
 
-    (void)send;
     for (b = 0; b < 2; b++) {
         bed *bd = &bedslot[b];
         if (bd->smp == NULL)
@@ -551,6 +552,8 @@ beds_source(float *dry, float *send, int frames)
             g = g * g * (1.0f / 32768.0f);
             dry[i*2]   += s[0] * g;
             dry[i*2+1] += s[1] * g;
+            send[i*2]   += s[0] * g * BED_SEND;
+            send[i*2+1] += s[1] * g * BED_SEND;
             if (++bd->pos >= bd->smp->frames)
                 bd->pos = 0;
             bd->gain += bd->dir;

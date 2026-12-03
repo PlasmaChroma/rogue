@@ -68,8 +68,9 @@ game ── snd_play / snd_strike / snd_ambience ──► sound.c
   `mix_set_bus_gain(bus, gain, seconds)` is all that ducking would need.
 - **Room reverb:** one shared reverb shaped by the space the player is in
   (see "Room acoustics" below). Game events send 25% to it (`event_send`).
-  Ambient one-shots send 15–45%, more the farther away they sound. The music
-  sends nothing. The send is taken after the bus gain, so a quiet bus also
+  Ambient one-shots send 15–45%, more the farther away they sound, and the
+  looping ambience beds 20%, so the room around them changes as the player
+  moves. The music sends nothing. The send is taken after the bus gain, so a quiet bus also
   has quiet reverb.
 - **DSP** (`dsp.c`): every block keeps its state in a struct, so there can
   be as many as needed. The blocks are one-pole lowpass and highpass;
@@ -184,6 +185,9 @@ Every call is safe if `snd_init` failed, so the game never has to check.
 - **Pitch jitter** (a few percent) on combat sounds, so long fights don't machine-gun.
 - **Rate limit** per event (e.g. 40 ms for hits), so a burst of identical
   events in one turn plays once.
+- **Soft limit** on the output: nothing changes below 3/4 of full scale,
+  and above that a tanh knee bends peaks under full scale instead of
+  clipping. Only a pile-up (several blows at once over the music) reaches it.
 - Any WAV loads: PCM 8/16/24/32-bit or float, mono or stereo, any sample rate.
   Files are converted on load. **OGG/MP3 are not supported**, so convert those first
   (see the asset notes).
@@ -270,12 +274,19 @@ over a drum).
 
 `music.c` composes and plays music in the mixer, following the ambience tier:
 
-| Tier | Mode | Tempo | Melody | Struck bowls | Singing bowl | Feel |
-|---|---|---|---|---|---|---|
-| shallow | D dorian | 76 bpm | marimba | metal, wood mallet | metal | most active |
-| deep | A aeolian | 62 bpm | soft bars | metal, suede mallet | metal | calmer |
-| abyss | E phrygian | 52 bpm | crystal bowls | crystal, wood mallet | crystal | long chords, sparse |
-| depths | C locrian | 44 bpm | metal bowls | metal, felt mallet | metal | very sparse, low |
+| Tier | Mode | Tempo | Melody | Struck bowls | Singing bowl | Drum | Feel |
+|---|---|---|---|---|---|---|---|
+| shallow | D dorian | 76 bpm | marimba | metal, wood mallet | metal | `X..gx.g.` every bar, 110 Hz | most active |
+| deep | A aeolian | 62 bpm | soft bars | metal, suede mallet | metal | `X...x..g` every bar, 92 Hz | calmer |
+| abyss | E phrygian | 52 bpm | crystal bowls | crystal, wood mallet | crystal | `X.....g.` every 2nd bar, 72 Hz | long chords, sparse |
+| depths | C locrian | 44 bpm | metal bowls | metal, felt mallet | metal | `X.......` every 2nd bar, 55 Hz | very sparse, low |
+
+The **drum** is a hand drum: a soft mallet on a modal drum head, on voices
+of its own. A pattern is one bar of eighths: `X` a full hit in the middle of
+the head, `x` a softer one, `g` a ghost tap near the rim that plays about a
+third of the time, and `.` a rest. It sends only a quarter as much to the
+music's reverb as the other instruments, so it stays dry and close. Its
+hits peak at about half the music's peaks.
 
 The **Music depth** option holds one of these moods on every level instead
 (see In-game settings).

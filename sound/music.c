@@ -59,7 +59,7 @@ typedef struct {
     void (*render)(float *out, float *wet, int frames);
 } music_instrument;
 
-static music_instrument pad_inst, struck_inst, bowl_inst, drone_inst;  /* defined below */
+static music_instrument pad_inst, struck_inst, bowl_inst, drone_inst, drum_inst;  /* defined below */
 
 /* a singing bowl and mallet for bowl_inst's notes: VBOWL_* and VMALLET_* */
 #define BOWL(bowl, mallet) ((bowl) + 2 * (mallet))
@@ -94,6 +94,14 @@ typedef struct {
     float       pad_cut;        /* Hz */
     float       pad_level, bass_level;
     float       reverb_fb;
+    /*
+     * The drum: one bar of eighths, 'X' a full hit, 'x' a soft one, 'g'
+     * a ghost tap on the rim that plays only now and then, '.' a rest.
+     * It plays every drum_bars bars (0 = no drum), tuned to drum_hz.
+     */
+    const char *drums;
+    int         drum_bars;
+    float       drum_hz, drum_level;
 } mood_info;
 
 /*
@@ -106,19 +114,19 @@ static const mood_info moods[4] = {
     { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
       MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
       { 0, 3, 4, 6, 2 }, 5, 2, 0.35f, BOWL(VBOWL_METAL, VMALLET_WOOD), VBOWL_METAL,
-      1400, 0.10f, 0.16f, 0.82f },
+      1400, 0.10f, 0.16f, 0.82f, "X..gx.g.", 1, 110, 0.55f },
     { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
       MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
       { 0, 5, 3, 4, 6 }, 5, 2, 0.30f, BOWL(VBOWL_METAL, VMALLET_SUEDE), VBOWL_METAL,
-      1000, 0.12f, 0.18f, 0.85f },
+      1000, 0.12f, 0.18f, 0.85f, "X...x..g", 1,  92, 0.50f },
     { 40, phrygian, 52, 0.18f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
       BOWL(VBOWL_CRYSTAL, VMALLET_SUEDE), 2500, 2.5f, 0.5f, 0.50f, 0.40f,
       { 0, 1, 0, 6 },    4, 4, 0.25f, BOWL(VBOWL_CRYSTAL, VMALLET_WOOD), VBOWL_CRYSTAL,
-      700, 0.13f, 0.20f, 0.88f },
+      700, 0.13f, 0.20f, 0.88f,  "X.....g.", 2,  72, 0.60f },
     { 36, locrian,  44, 0.08f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
       BOWL(VBOWL_METAL, VMALLET_WOOD), 1200, 4.0f, 0.6f, 0.50f, 0.45f,
       { 0, 1, 4 },       3, 4, 0.35f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
-      450, 0.14f, 0.22f, 0.90f },
+      450, 0.14f, 0.22f, 0.90f,  "X.......", 2,  55, 0.70f },
 };
 
 /* ------------------------------------------------------------------ */
@@ -133,7 +141,7 @@ static int    step, bar;
 static dsp_reverb reverb;
 
 static const music_instrument *const instruments[] = {
-    &pad_inst, &struck_inst, &bowl_inst, &drone_inst
+    &pad_inst, &struck_inst, &bowl_inst, &drone_inst, &drum_inst
 };
 #define N_INSTRUMENTS ((int)(sizeof instruments / sizeof instruments[0]))
 
@@ -383,6 +391,80 @@ struck_render(float *out, float *wet, int frames)
 
 static music_instrument struck_inst = {
     struck_reset, struck_play, struck_release, struck_control, struck_render
+};
+
+/* ------------------------------------------------------------------ */
+/* Instrument: drum                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A hand drum: a soft mallet on a modal drum head (MODAL_MEMBRANE), with
+ * voices of its own so it never takes one from the melody.  Mostly dry:
+ * a drum in a long reverb turns to mud.
+ */
+
+#define DRUMS      3
+#define DRUM_GAIN  0.50f
+#define DRUM_WET   0.25f
+
+static struck_voice drum[DRUMS];
+
+static void
+drum_reset(void)
+{
+    memset(drum, 0, sizeof drum);
+}
+
+static void
+drum_play(const music_note *n)
+{
+    modal_params p;
+    struck_voice *v = &drum[0];
+    int i;
+
+    for (i = 1; i < DRUMS; i++)         /* a free voice, else the oldest */
+        if (!drum[i].busy ? v->busy || drum[i].age > v->age : v->busy && drum[i].age > v->age)
+            v = &drum[i];
+    p.freq = n->freq;
+    p.decay = n->decay;
+    p.tone = n->tone;
+    p.position = n->bright;             /* 0 = the centre, 0.5 = by the rim */
+    p.bright = 0.3f;
+    p.stretch = 0;
+    p.modes = 8;
+    modal_setup(&v->m, MODAL_MEMBRANE, &p, RATE, 0);
+    memset(&v->e, 0, sizeof v->e);
+    mallet_strike(&v->e, n->amp, n->hard, RATE);
+    v->gain_l = (float)sqrt(0.5f - n->pan * 0.5f);
+    v->gain_r = (float)sqrt(0.5f + n->pan * 0.5f);
+    v->busy = 1;
+    v->age = 0;
+}
+
+static void
+drum_render(float *out, float *wet, int frames)
+{
+    int i, k;
+
+    for (k = 0; k < DRUMS; k++) {
+        struck_voice *v = &drum[k];
+        if (!v->busy)
+            continue;
+        for (i = 0; i < frames; i++) {
+            float y = modal_tick(&v->m, mallet_tick(&v->e)) * DRUM_GAIN;
+            out[i * 2] += y * v->gain_l;
+            out[i * 2 + 1] += y * v->gain_r;
+            wet[i] += y * DRUM_WET;
+            if ((++v->age & 1023) == 0 && !modal_active(&v->m)) {
+                v->busy = 0;
+                break;
+            }
+        }
+    }
+}
+
+static music_instrument drum_inst = {
+    drum_reset, drum_play, struck_release, struck_control, drum_render
 };
 
 /* ------------------------------------------------------------------ */
@@ -1039,6 +1121,30 @@ melody_step(const mood_info *mi)
     }
 }
 
+/* the drum's part for this eighth, from the mood's pattern */
+static void
+drum_step(const mood_info *mi)
+{
+    char c;
+    music_note n;
+
+    if (mi->drum_bars == 0 || bar % mi->drum_bars != 0)
+        return;
+    c = mi->drums[step];
+    if (c == '.' || (c == 'g' && frand() >= 0.35f))
+        return;
+    memset(&n, 0, sizeof n);
+    n.freq = mi->drum_hz * (c == 'g' ? 1.5f : 1.0f) * (0.98f + 0.04f * frand());
+    n.amp = mi->drum_level * (c == 'X' ? 1.0f : c == 'x' ? 0.6f : 0.3f)
+            * (0.9f + 0.2f * frand());
+    n.hard = c == 'g' ? 2500.0f : 700.0f;    /* palm in the middle, fingers on the rim */
+    n.decay = c == 'g' ? 0.25f : 0.6f;
+    n.tone = 0.5f;
+    n.bright = c == 'g' ? 0.45f : 0.1f;
+    n.pan = c == 'g' ? 0.25f : -0.1f;
+    drum_inst.play(&n);
+}
+
 static void
 on_step(void)
 {
@@ -1072,8 +1178,10 @@ on_step(void)
                    0.32f, 2000, 3.5f, 0.5f, 0.5f, (frand() - 0.5f));
         }
     }
-    if (mood >= 0)
+    if (mood >= 0) {
+        drum_step(&moods[mood]);
         melody_step(&moods[mood]);
+    }
 }
 
 /* ------------------------------------------------------------------ */
