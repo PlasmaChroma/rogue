@@ -30,7 +30,8 @@ typedef struct {
 
 static voice      voices[MIX_VOICES];
 static bus        buses[BUS_COUNT];
-static dsp_reverb room;
+static dsp_room   room;
+static int        room_ready;
 static float      room_level;
 static long       room_quiet = 1L << 30;    /* frames since anything was sent */
 static float      gen_buf[MIX_CHUNK];
@@ -45,7 +46,11 @@ mix_reset(void)
         buses[b].gain = buses[b].target = 1;
         buses[b].step = 0;
     }
-    dsp_reverb_clear(&room);
+    if (!room_ready) {
+        dsp_room_init(&room, RATE);
+        room_ready = 1;
+    } else
+        dsp_room_clear(&room);
     room_quiet = 1L << 30;
 }
 
@@ -149,10 +154,14 @@ mix_get_bus_gain(int bus_id)
 }
 
 void
-mix_set_room(float size, float damp, float level)
+mix_set_room(float size_m, float decay_s, float predelay_s, float absorb_hz,
+             float tilt, float glide_s, float level)
 {
-    room.feedback = size < 0 ? 0 : size > 0.97f ? 0.97f : size;
-    room.damp = damp < 0 ? 0 : damp > 0.9f ? 0.9f : damp;
+    if (!room_ready) {
+        dsp_room_init(&room, RATE);
+        room_ready = 1;
+    }
+    dsp_room_set(&room, size_m, decay_s, predelay_s, absorb_hz, tilt, glide_s);
     room_level = level < 0 ? 0 : level;
 }
 
@@ -261,9 +270,9 @@ mix_render(short *out, int frames, float master)
         }
         if (sl != 0 || sr != 0)
             sending = 1;
-        if (room_quiet < (long)SND_RATE * 8 || sending) {   /* room rings on */
+        if (room_quiet < (long)SND_RATE * 12 || sending) {  /* room rings on */
             float wl, wr;
-            dsp_reverb_tick(&room, (sl + sr) * 0.5f, &wl, &wr);
+            dsp_room_tick(&room, (sl + sr) * 0.5f, &wl, &wr);
             l += wl * room_level;
             r += wr * room_level;
         }

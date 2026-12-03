@@ -163,6 +163,11 @@ render_session(const char *dir, const char *path)
         snd_play(SND_STAIRS);
         render_for(3);
         for (i = 0; i < 4; i++) {           /* a fight: blows a beat apart */
+            /* ...moving through a corridor, a small room, a hall, a maze */
+            static const int kinds[4] = { SND_SPACE_CORRIDOR, SND_SPACE_ROOM,
+                                          SND_SPACE_ROOM, SND_SPACE_MAZE };
+            static const int widths[4] = { 0, 6, 25, 0 }, heights[4] = { 0, 4, 7, 0 };
+            snd_room((snd_space)kinds[i], widths[i], heights[i]);
             snd_play(SND_PLAYER_HIT);
             snd_play(SND_MONSTER_MISS);
             snd_play(SND_MONSTER_HIT);

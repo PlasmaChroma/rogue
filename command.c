@@ -35,6 +35,7 @@ command()
 
     if (on(player, ISHASTE))
 	ntimes++;
+    ACOUSTICS();			/* the reverb follows the hero's room */
     /*
      * Let the daemons start up
      */

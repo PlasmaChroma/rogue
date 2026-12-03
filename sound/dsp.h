@@ -75,4 +75,51 @@ void  dsp_reverb_clear(dsp_reverb *r);
 /* mono in, stereo out (wet only) */
 void  dsp_reverb_tick(dsp_reverb *r, float in, float *out_l, float *out_r);
 
+/* ---- room: a feedback delay network whose size can glide ------------ */
+
+/*
+ * Eight delay lines mixed through a Householder matrix, with input
+ * diffusion, pre-delay, an absorbing lowpass in each loop and slow,
+ * different modulation on every line (no metallic ringing).  The size
+ * is the room's mean free path in metres -- how far sound travels
+ * between bounces -- and sets the line lengths; changing it glides, so
+ * walking from a corridor into a hall swells smoothly.  The decay time
+ * (T60) is held as the size moves: each loop's gain follows its length.
+ */
+#define DSP_ROOM_LINES 8
+#define DSP_ROOM_MAX   8192     /* samples per line: mean free path up to ~14 m */
+#define DSP_ROOM_PRE   4096     /* pre-delay up to ~90 ms */
+#define DSP_ROOM_AP    4        /* input diffusers */
+
+typedef struct {
+    float line[DSP_ROOM_LINES][DSP_ROOM_MAX];
+    float pre[DSP_ROOM_PRE];
+    float ap[DSP_ROOM_AP][512];
+    int   pos, pre_pos, ap_pos[DSP_ROOM_AP];
+    float rate;
+    /* current (gliding) values and their targets */
+    float size, size_to, decay, decay_to, predelay, predelay_to;
+    float glide;                /* per-sample smoothing coefficient */
+    float absorb_c, tilt;
+    float g[DSP_ROOM_LINES];    /* loop gains for the decay, refreshed often */
+    float damp[DSP_ROOM_LINES]; /* loop lowpass state */
+    float fb[DSP_ROOM_LINES];   /* last outputs, fed back through the matrix */
+    float mod_ph[DSP_ROOM_LINES], mod_inc[DSP_ROOM_LINES];
+    float tilt_l, tilt_r;       /* output tilt lowpass state */
+    int   tick;
+} dsp_room;
+
+void  dsp_room_init(dsp_room *r, float rate);
+void  dsp_room_clear(dsp_room *r);
+/*
+ * size_m: mean free path, ~1 (narrow passage) .. ~14 (cavern)
+ * decay_s: T60, seconds; predelay_s: first reflection's delay
+ * absorb_hz: loop lowpass (walls and air eat the highs: lower = darker)
+ * tilt: -1 dark .. 1 bright output; glide_s: how long changes take
+ */
+void  dsp_room_set(dsp_room *r, float size_m, float decay_s, float predelay_s,
+                   float absorb_hz, float tilt, float glide_s);
+/* mono in, stereo out (wet only) */
+void  dsp_room_tick(dsp_room *r, float in, float *out_l, float *out_r);
+
 #endif

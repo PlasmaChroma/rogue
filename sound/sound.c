@@ -112,10 +112,18 @@ typedef struct {
 
 /*
  * How much of each game event goes to the room reverb (0..1).  The room
- * follows the dungeon depth (see room_for_tier); everything is dry for
- * now, so the event sounds are exactly as recorded.
+ * is the space the player stands in (snd_room, see acoustics_locked).
  */
-static const float event_send = 0.0f;
+static const float event_send = 0.25f;
+/* ambient one-shots: a little, and more the farther away they sound */
+#define AMB_SEND_NEAR 0.15f
+#define AMB_SEND_FAR  0.45f
+/* the room's return level */
+#define ROOM_LEVEL    1.0f
+
+/* the space the player is in (snd_room) */
+static int space_kind = SND_SPACE_ROOM, space_w = 12, space_h = 6;
+static void acoustics_locked(float glide_s);
 
 /*
  * Mix levels and behaviour per event.  Combat sounds get pitch jitter so
@@ -378,7 +386,7 @@ load_set(const char *dir, const char *name, sample *set)
  */
 static void
 amb_voice_locked(const sample *smp, int gain, int pan, int pitch_pct,
-                 long delay, double lowpass_hz)
+                 long delay, double lowpass_hz, double dist)
 {
     mix_voice_params p;
 
@@ -387,7 +395,7 @@ amb_voice_locked(const sample *smp, int gain, int pan, int pitch_pct,
     p.pan = pan / 100.0f;
     p.pitch = 1.0f + pitch_pct / 100.0f;
     p.lowpass_hz = (float)lowpass_hz;
-    p.send = 0;
+    p.send = AMB_SEND_NEAR + (AMB_SEND_FAR - AMB_SEND_NEAR) * (float)dist;
     p.delay = delay;
     p.priority = 0;
     mix_play_sample(smp, &p);
@@ -478,7 +486,7 @@ amb_tick_locked(int frames)
     var = (int)(amb_rand() % (unsigned long)nkinds[k]);
     smp = &kinds[k][var];
 
-    amb_voice_locked(smp, gain, pan, cents, 0, cutoff);
+    amb_voice_locked(smp, gain, pan, cents, 0, cutoff, dist);
 
     /* a few more from the same spot: drip... drip... drip */
     at = 0;
@@ -489,7 +497,7 @@ amb_tick_locked(int frames)
                 var = (int)(amb_rand() % (unsigned long)nkinds[k]);
             amb_voice_locked(&kinds[k][var], gain * amb_range(55, 100) / 100,
                              pan + amb_range(-10, 10), cents + amb_range(-4, 4),
-                             at, cutoff);
+                             at, cutoff, dist);
         }
 
     /* cave reflections: later, quieter, darker, from the other side */
@@ -498,7 +506,7 @@ amb_tick_locked(int frames)
         int  echoes = amb_tier_now >= 2 ? amb_range(1, 2) : 1;
         for (n = 1; n <= echoes; n++)
             amb_voice_locked(smp, gain * (n == 1 ? 35 : 18) / 100, -pan * 7 / 10,
-                             cents, base * n, cutoff * (n == 1 ? 0.5 : 0.3));
+                             cents, base * n, cutoff * (n == 1 ? 0.5 : 0.3), dist);
     }
 }
 
@@ -611,6 +619,7 @@ load_all(const char *dir)
     for (ev = 0; ev < SND_COUNT; ev++) {
         nvariants[ev] = load_set_dirs(dirs, ndirs, events[ev].name, variants[ev]);
         last_variant[ev] = -1;
+        last_played[ev] = 0;            /* a fresh start: no rate limits pending */
     }
     for (k = 0; k < AMB_TIERS; k++)
         for (d = 0; d < ndirs; d++) {
@@ -623,10 +632,12 @@ load_all(const char *dir)
         nkinds[k] = load_set_dirs(dirs, ndirs, kind_names[k], kinds[k]);
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
+    combat_next = 0;
     mix_reset();
     mix_set_source(BUS_AMBIENCE, beds_source);
     mix_set_source(BUS_MUSIC, music_render);
     apply_volumes_locked(0);
+    acoustics_locked(0);
     music_reset(rng);
 }
 
@@ -830,15 +841,65 @@ snd_strike(snd_body body, float freq, float decay, float hardness, float amp, in
     unlock();
 }
 
-/* the room reverb grows and darkens as the caves get deeper */
+/*
+ * Room acoustics from the map.  A map cell is about 1.5 m wide and a row
+ * about 3 m deep (characters are twice as tall as wide); ceilings rise
+ * and the stone gets harder and wetter with depth.  From the volume V
+ * and surface S: the mean free path 4V/S sets the reverb's size, and
+ * Sabine's 0.161 V / (S a) its decay, a being how much the walls absorb.
+ * Rooms get higher ceilings the wider they are.  Corridors are long,
+ * low, narrow and rough, so short and tight; maze passages are short with
+ * many corners, so drier still.
+ */
 static void
-room_for_tier(int tier)
+acoustics_locked(float glide_s)
 {
-    static const float size[AMB_TIERS] = { 0.78f, 0.83f, 0.87f, 0.90f };
-    static const float damp[AMB_TIERS] = { 0.35f, 0.40f, 0.45f, 0.50f };
+    int   tier = amb_tier_now < 0 ? 0 : amb_tier_now;
+    float w, d, h, a, v, s, mfp, t60, pre, absorb, m;
 
-    if (tier >= 0)
-        mix_set_room(size[tier], damp[tier], 1.0f);
+    switch (space_kind) {
+    case SND_SPACE_CORRIDOR:            /* rough-hewn: rubble and timber */
+        w = 1.5f; d = 14.0f; h = 2.4f; a = 0.16f - 0.02f * tier;
+        break;
+    case SND_SPACE_MAZE:
+        w = 1.5f; d = 5.0f;  h = 2.4f; a = 0.20f - 0.02f * tier;
+        break;
+    default:                            /* bigger rooms have higher vaults */
+        w = (space_w > 3 ? space_w - 2 : 1) * 1.5f;
+        d = (space_h > 3 ? space_h - 2 : 1) * 3.0f;
+        h = 3.0f + 0.12f * (w > d ? w : d) + 1.5f * tier;
+        a = 0.14f - 0.02f * tier;
+        break;
+    }
+    v = w * d * h;
+    s = 2 * (w * d + w * h + d * h);
+    mfp = 4 * v / s;
+    t60 = 0.161f * v / (s * a);
+    t60 = t60 < 0.3f ? 0.3f : t60 > 4.0f ? 4.0f : t60;
+    m = w < d ? w : d;                  /* nearest walls set the first echo */
+    if (h < m)
+        m = h;
+    pre = m / 343.0f;
+    pre = pre < 0.002f ? 0.002f : pre > 0.04f ? 0.04f : pre;
+    absorb = 7000.0f / (1 + mfp / 6) - 600.0f * tier;
+    if (absorb < 1500)
+        absorb = 1500;
+    mix_set_room(mfp, t60, pre, absorb, -0.15f, glide_s, ROOM_LEVEL);
+}
+
+void
+snd_room(snd_space kind, int width, int height)
+{
+    if (!running)
+        return;
+    lock();
+    if ((int)kind != space_kind || width != space_w || height != space_h) {
+        space_kind = (int)kind;
+        space_w = width;
+        space_h = height;
+        acoustics_locked(0.9f);
+    }
+    unlock();
 }
 
 static int
@@ -885,7 +946,8 @@ snd_ambience(int depth)
         }
         amb_tier_now = tier;
         music_set_mood(tier);
-        room_for_tier(tier);
+        if (tier >= 0)
+            acoustics_locked(1.5f);     /* the same room, deeper stone */
         if (tier >= 0)
             amb_countdown = (long)SND_RATE * 2;     /* first sound soon-ish */
     }

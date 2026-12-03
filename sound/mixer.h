@@ -62,8 +62,13 @@ void  mix_set_source(int bus, mix_source_fn fn);
 /* glide the bus gain (linear) to `gain` over `seconds` */
 void  mix_set_bus_gain(int bus, float gain, float seconds);
 float mix_get_bus_gain(int bus);
-/* room reverb: size ~0.7 small .. ~0.9 huge; damp 0..0.5; level of the return */
-void  mix_set_room(float size, float damp, float level);
+/*
+ * The room reverb (dsp_room): mean free path in metres, T60 seconds,
+ * pre-delay seconds, absorb Hz, tilt -1..1, glide seconds; level is the
+ * return's gain.
+ */
+void  mix_set_room(float size_m, float decay_s, float predelay_s, float absorb_hz,
+                   float tilt, float glide_s, float level);
 
 /* render `frames` (<= MIX_CHUNK) to 16-bit stereo, master gain 0..1 */
 void  mix_render(short *out, int frames, float master);

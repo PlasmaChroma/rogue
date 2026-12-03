@@ -107,6 +107,17 @@ int         snd_get_enabled(void);
  */
 void        snd_ambience(int depth);
 void        snd_set_ambience_volume(int volume);    /* 0..100, default 60 */
+
+/*
+ * Where the player is standing, for the room reverb that colours every
+ * game sound: a room of width x height map cells (walls included), or a
+ * corridor or maze passage (size ignored).  Call it whenever the space
+ * changes; the reverb glides to the new size over about a second.  The
+ * depth (snd_ambience) sets the ceiling and how hard and wet the stone
+ * is, so the same room rings longer further down.
+ */
+typedef enum { SND_SPACE_ROOM, SND_SPACE_CORRIDOR, SND_SPACE_MAZE } snd_space;
+void        snd_room(snd_space kind, int width, int height);
 int         snd_get_ambience_volume(void);
 
 /*

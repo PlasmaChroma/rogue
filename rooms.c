@@ -414,6 +414,32 @@ enter_room(coord *cp)
 	}
 }
 
+#ifdef ROGUE_SOUND
+/*
+ * room_acoustics:
+ *	Tell the sound module what kind of space the hero stands in, when
+ *	that changes, so the reverb on every sound follows the room
+ */
+void
+room_acoustics(void)
+{
+    static struct room *last;
+    static int last_level = -1;
+    struct room *rp = proom;
+
+    if (rp == NULL || (rp == last && level == last_level))
+	return;
+    last = rp;
+    last_level = level;
+    if (rp->r_flags & ISMAZE)
+	snd_room(SND_SPACE_MAZE, 0, 0);
+    else if (rp->r_flags & ISGONE)
+	snd_room(SND_SPACE_CORRIDOR, 0, 0);
+    else
+	snd_room(SND_SPACE_ROOM, rp->r_max.x, rp->r_max.y);
+}
+#endif
+
 /*
  * leave_room:
  *	Code for when we exit a room

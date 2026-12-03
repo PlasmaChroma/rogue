@@ -64,20 +64,69 @@ game ── snd_play / snd_strike / snd_ambience ──► sound.c
 - **Buses:** effects, ambience and music. The volume sliders are the bus
   gains, and a gain change glides over 30 ms, so it never clicks.
   `mix_set_bus_gain(bus, gain, seconds)` is all that ducking would need.
-- **Room reverb:** one shared reverb that follows the depth (bigger and
-  darker further down). Nothing is sent to it yet, so every sound is as
-  recorded. `event_send` in `sound.c`, or the `send` of any voice, turns it on.
-  The send is taken after the bus gain, so a quiet bus also has quiet reverb.
+- **Room reverb:** one shared reverb shaped by the space the player is in
+  (see "Room acoustics" below). Game events send 25% to it (`event_send`).
+  Ambient one-shots send 15–45%, more the farther away they sound. The music
+  sends nothing. The send is taken after the bus gain, so a quiet bus also
+  has quiet reverb.
 - **DSP** (`dsp.c`): every block keeps its state in a struct, so there can
   be as many as needed. The blocks are one-pole lowpass and highpass;
   biquad lowpass, highpass, bandpass, notch, peak and shelves (RBJ); a
-  damped feedback delay; and the Freeverb-style reverb.
+  damped feedback delay; the Freeverb-style reverb (used by the music); and
+  `dsp_room`, the room reverb.
 - **Music instruments** (`music.c`): the composer hands notes to
   instruments. Each instrument is a set of functions (reset, play, release,
   control, render), and each mood names which instruments it uses. The
   current ones are a pad with bass, and struck modal voices. A new
   instrument means writing those functions and adding one line to the mood
   table. Notes still start on the exact frame of their beat.
+
+## Room acoustics
+
+Every game sound rings in the room the player is standing in. Once a turn,
+`room_acoustics()` (`rooms.c`) checks whether the hero's room has changed.
+If it has, it calls `snd_room` with the kind of space (room, corridor or
+maze) and the room's size in map cells.
+
+`sound.c` turns that into a physical room:
+
+- A cell is about 1.5 m wide and a row about 3 m deep.
+- Ceilings are higher in wider rooms and on deeper levels.
+- Corridors are long, low and rough; maze passages are short with many
+  corners.
+- Deeper stone absorbs less, so the same room rings longer further down.
+
+From the room's volume V and surface S it derives:
+
+- the **mean free path** 4V/S, which sets the reverb's size;
+- **Sabine's decay time** 0.161·V / (S·a), where a is how much the walls
+  absorb;
+- a **pre-delay** from the nearest walls;
+- a **high-frequency absorption** that darkens with size and depth.
+
+Some examples:
+
+| Space | Shallow (1–6) | Depths (21+) |
+|---|---|---|
+| maze passage | 1.6 m, 0.3 s | 1.6 m, 0.45 s |
+| corridor | 1.7 m, 0.45 s | 1.7 m, 0.7 s |
+| small room, 6×4 cells | 3.3 m, 0.95 s | 4.4 m, 2.2 s |
+| room, 12×6 | 5.6 m, 1.6 s | 7.8 m, 3.9 s |
+| hall, 25×7 | 8.5 m, 2.4 s | 11 m, 4 s (capped) |
+
+The reverb (`dsp_room` in `dsp.c`) is a feedback delay network:
+
+- eight delay lines, mixed through a Householder matrix;
+- four allpass diffusers and a pre-delay in front;
+- a lowpass in each loop for the walls' absorption;
+- slow, different modulation on every line, so it never rings metallic.
+
+Its size is the mean free path itself, and the line lengths follow it. A new
+size **glides** over about a second, so stepping from a corridor into a hall
+swells, and leaving shrinks back. The loop gains follow the moving lengths,
+so the decay time holds steady while the size changes. Measured offline,
+decay times land within about 5% of the target from 1.5 m to 12 m, and a
+minute of violent glides stays bounded. It costs under 0.4% of one core.
 
 ## API
 
@@ -90,6 +139,7 @@ snd_set_ambience_volume(60); /* ambience relative to master */
 snd_set_enabled(0);          /* mute */
 snd_strike(SND_BODY_PLATE, 440, 0.6f, 5000, 0.5f, -30);  /* a live hit: body, Hz,
                                 decay s, mallet hardness Hz, level, pan */
+snd_room(SND_SPACE_ROOM, 12, 6);  /* where the player stands: the reverb follows */
 snd_shutdown();
 
 snd_init_offline("sounds");  /* tools and tests: no device... */
@@ -233,7 +283,7 @@ volume** and **Music volume**. On the Windows screen the options are a menu.
 Click an option to change it. A slider follows a click or a drag on its bar,
 or the mouse wheel over it; sliders take no keys. "Save file" opens the Save
 As dialog. Changes are heard immediately. They're saved to `rogue-sound.ini`
-beside the save file (your Documents folder) and loaded at startup.
+in `Documents\Rogue` and loaded at startup.
 `ROGUEOPTS=volume=60,effects=90,ambience=40,music=30` also works and wins
 over the file.
 
