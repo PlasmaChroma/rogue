@@ -16,6 +16,7 @@
  *   depths   C locrian,  44 bpm, bells, sparse and low
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "sound_backend.h"
 #include "modal.h"
@@ -67,8 +68,8 @@ static const mood_info moods[4] = {
 /* State                                                               */
 /* ------------------------------------------------------------------ */
 
-#define PAD_SLOTS 8             /* two chords' worth (3 + bass) while crossfading */
-#define STRUCK    6             /* melody + bell voices */
+#define PAD_SLOTS 10            /* two chords' worth (up to 4 + bass) while crossfading */
+#define STRUCK    8             /* melody, echo, arpeggio and bell voices */
 
 typedef struct {
     float freq, ph1, ph2, env, target, lp_l, lp_r, level;
@@ -88,9 +89,6 @@ static int    mood = -1, pending = -1;
 static float  gain, gain_target;
 static long   step_frames, step_pos;
 static int    step, bar;
-static int    chord_deg;            /* current chord root, scale degree */
-static int    mel_deg = 7;          /* melody position, scale degrees above the root */
-static int    phrase_left, in_phrase;
 static pad_slot     pads[PAD_SLOTS];
 static struck_voice struck[STRUCK];
 static float  lfo;
@@ -214,10 +212,60 @@ strike(int kind, float freq, float amp, float hard, float decay, float tone,
 /* Composer                                                            */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Melody is built from motifs: short figures (a rhythm in eighth-note
+ * steps and a contour in scale degrees).  Each mood has a bank of three,
+ * made up from the seed when the music starts, so a depth keeps its own
+ * themes for the whole game -- though now and then one note of a motif
+ * drifts, so they slowly evolve.
+ *
+ * Phrases follow little forms such as A a B a (capital: the motif as it
+ * is; small: a variation of it), with free wandering phrases and
+ * interludes (the melody rests while the chord is arpeggiated) mixed in.
+ * A variation is one or two of: inverted, backwards, at half speed,
+ * thinned out, with passing notes filled in, moved up a chord tone, with
+ * a soft echo an octave up, or ending on a different chord tone.  Every
+ * phrase is placed on a tone of the chord playing when it starts.
+ */
+
+#define MOTIF_MAX 12
+#define BANK      3
+
+typedef struct {
+    int  n, len;                        /* notes; length in steps (8 or 16) */
+    signed char at[MOTIF_MAX];          /* step of each note, rising */
+    signed char deg[MOTIF_MAX];         /* scale degrees from the anchor */
+    unsigned char acc[MOTIF_MAX];       /* accented */
+} motif;
+
+enum {
+    V_INVERT = 1, V_RETRO = 2, V_AUG = 4, V_THIN = 8,
+    V_ORN = 16, V_UP = 32, V_ECHO = 64, V_TAIL = 128
+};
+static const int var_pool[] = { V_INVERT, V_RETRO, V_AUG, V_THIN, V_ORN, V_UP, V_ECHO, V_TAIL };
+
+enum { P_FREE = -1, P_INTERLUDE = -2 };
+#define FORM_MAX 6
+
+static motif  bank[4][BANK];
+static int    form[FORM_MAX], form_var[FORM_MAX], form_n, form_pos;
+static motif  phrase;                   /* the phrase being played */
+static int    phrase_on, phrase_kind, phrase_step, phrase_anchor, phrase_var;
+static int    rest_left;
+static int    chord_deg;                /* current chord root, scale degree */
+static int    mel_deg = 7;              /* free phrases: where the walk is */
+
+typedef struct { int steps, deg; float amp; } echo_note;
+static echo_note echoes[8];
+
+/* chance of adding the 7th to a chord, per mood */
+static const float seventh_prob[4] = { 0.25f, 0.35f, 0.25f, 0.10f };
+
 static void
 new_chord(const mood_info *mi, int force_tonic)
 {
-    int deg = chord_deg, tries = 0, k;
+    int deg = chord_deg, tries = 0, k, notes;
+    float level;
 
     if (force_tonic)
         deg = 0;
@@ -226,8 +274,10 @@ new_chord(const mood_info *mi, int force_tonic)
             deg = mi->chords[xrand() % (unsigned long)mi->nchords];
     chord_deg = deg;
     pads_release();
-    for (k = 0; k < 3; k++)
-        pad_note(midi_hz(degree_note(mi, deg + 2 * k, 1)), mi->pad_level, 0);
+    notes = frand() < seventh_prob[mi - moods] ? 4 : 3;
+    level = notes == 4 ? mi->pad_level * 0.8f : mi->pad_level;
+    for (k = 0; k < notes; k++)
+        pad_note(midi_hz(degree_note(mi, deg + 2 * k, 1)), level, 0);
     pad_note(midi_hz(degree_note(mi, deg, 0)), mi->bass_level, 1);
 }
 
@@ -238,37 +288,296 @@ is_chord_tone(int deg)
     return d == 0 || d == 2 || d == 4;
 }
 
+/* nudge a degree onto the nearest chord tone */
+static int
+snap_chord(int deg)
+{
+    if (is_chord_tone(deg))
+        return deg;
+    return is_chord_tone(deg + 1) ? deg + 1 : deg - 1;
+}
+
+/* chord tone of the current chord nearest to `target` (scale degrees) */
+static int
+anchor_near(int target)
+{
+    int best = chord_deg, k, o;
+
+    for (o = -2; o <= 3; o++)
+        for (k = 0; k <= 4; k += 2) {
+            int d = chord_deg + k + 7 * o;
+            if (abs(d - target) < abs(best - target))
+                best = d;
+        }
+    return best;
+}
+
+/* keep a melody degree in a comfortable register */
+static int
+fold(int deg)
+{
+    while (deg < 2)
+        deg += 7;
+    while (deg > 16)
+        deg -= 7;
+    return deg;
+}
+
+/* make up a motif in the mood's character */
+static void
+gen_motif(const mood_info *mi, motif *m)
+{
+    int n, i, j, shape, d;
+
+    m->len = mi->density > 0.3f && (xrand() & 1) ? 8 : 16;
+    n = 2 + (int)(mi->density * 5 * (m->len / 8)) + (int)(xrand() % 2);
+    if (n > 8)
+        n = 8;
+    /* rhythm: the first note on the downbeat, the others mostly on beats */
+    m->at[0] = 0;
+    for (i = 1; i < n; ) {
+        int s = 1 + (int)(xrand() % (unsigned long)(m->len - 1));
+        if ((s & 1) && frand() < 0.6f)
+            continue;
+        for (j = 0; j < i && m->at[j] != s; j++)
+            ;
+        if (j == i)
+            m->at[i++] = (signed char) s;
+    }
+    for (i = 1; i < n; i++)             /* sort */
+        for (j = i; j > 0 && m->at[j - 1] > m->at[j]; j--) {
+            signed char t = m->at[j]; m->at[j] = m->at[j - 1]; m->at[j - 1] = t;
+        }
+    /* contour: arch, rise, fall or wave, in steps with the odd leap */
+    shape = (int)(xrand() % 4);
+    m->deg[0] = (signed char)(2 * (int)(xrand() % 3));     /* 0, 2 or 4 */
+    for (i = 1; i < n; i++) {
+        int dir = shape == 0 ? (i <= n / 2 ? 1 : -1) :
+                  shape == 1 ? 1 : shape == 2 ? -1 : (i & 1 ? 1 : -1);
+        float r = frand();
+        if (frand() < 0.25f)
+            dir = -dir;
+        d = m->deg[i - 1] + dir * (r < 0.6f ? 1 : r < 0.9f ? 2 : 3);
+        m->deg[i] = (signed char)(d < -5 ? -5 : d > 7 ? 7 : d);
+    }
+    d = m->deg[n - 1];                  /* end on a chord tone */
+    if (((d % 7) + 7) % 7 != 0 && ((d % 7) + 7) % 7 != 2 && ((d % 7) + 7) % 7 != 4)
+        m->deg[n - 1] = (signed char)(d + 1);
+    for (i = 0; i < n; i++)
+        m->acc[i] = (unsigned char)(m->at[i] % 4 == 0);
+    m->n = n;
+}
+
+/* drift one note of a motif: its pitch by a step, or its time by one */
+static void
+mutate_motif(motif *m)
+{
+    int i, t;
+
+    if (m->n < 2)
+        return;
+    i = 1 + (int)(xrand() % (unsigned long)(m->n - 1));
+    if (xrand() & 1) {
+        m->deg[i] = (signed char)(m->deg[i] + (xrand() & 1 ? 1 : -1));
+        return;
+    }
+    t = m->at[i] + (xrand() & 1 ? 1 : -1);
+    if (t > m->at[i - 1] && (i == m->n - 1 ? t < m->len : t < m->at[i + 1])) {
+        m->at[i] = (signed char) t;
+        m->acc[i] = (unsigned char)(t % 4 == 0);
+    }
+}
+
+/* the motif with a variation applied */
+static void
+vary(const motif *src, int var, motif *out)
+{
+    motif m = *src;
+    int i, j, k;
+
+    if (var & V_THIN) {                 /* keep accents, drop some others */
+        for (i = j = 0; i < m.n; i++)
+            if (i == 0 || m.acc[i] || frand() < 0.6f) {
+                m.at[j] = m.at[i]; m.deg[j] = m.deg[i]; m.acc[j] = m.acc[i];
+                j++;
+            }
+        m.n = j;
+    }
+    if (var & V_INVERT)                 /* mirror the contour about the first note */
+        for (i = 1; i < m.n; i++)
+            m.deg[i] = (signed char)(2 * m.deg[0] - m.deg[i]);
+    if (var & V_RETRO) {                /* backwards */
+        motif r = m;
+        int last = m.at[m.n - 1];
+        for (i = 0; i < m.n; i++) {
+            r.at[i] = (signed char)(last - m.at[m.n - 1 - i]);
+            r.deg[i] = m.deg[m.n - 1 - i];
+            r.acc[i] = (unsigned char)(r.at[i] % 4 == 0);
+        }
+        m = r;
+    }
+    if ((var & V_AUG) && m.len == 8) {  /* half speed */
+        for (i = 0; i < m.n; i++) {
+            m.at[i] = (signed char)(m.at[i] * 2);
+            m.acc[i] = (unsigned char)(m.at[i] % 4 == 0);
+        }
+        m.len = 16;
+    }
+    if (var & V_ORN)                    /* fill leaps with passing notes */
+        for (i = 0; i + 1 < m.n && m.n < MOTIF_MAX; i++) {
+            int gap = m.at[i + 1] - m.at[i], leap = m.deg[i + 1] - m.deg[i];
+            if (gap >= 2 && (leap >= 2 || leap <= -2)) {
+                for (k = m.n; k > i + 1; k--) {
+                    m.at[k] = m.at[k - 1]; m.deg[k] = m.deg[k - 1]; m.acc[k] = m.acc[k - 1];
+                }
+                m.at[i + 1] = (signed char)(m.at[i] + gap / 2);
+                m.deg[i + 1] = (signed char)(m.deg[i] + leap / 2);
+                m.acc[i + 1] = 0;
+                m.n++;
+                i++;
+            }
+        }
+    if (var & V_TAIL)                   /* land somewhere else */
+        m.deg[m.n - 1] = (signed char)(m.deg[m.n - 1] + (xrand() & 1 ? 2 : -2));
+    *out = m;
+}
+
+/* a variation: one or two changes, never the same twice */
+static int
+pick_var(void)
+{
+    int v = var_pool[xrand() % (sizeof var_pool / sizeof var_pool[0])];
+
+    if (frand() < 0.4f)
+        v |= var_pool[xrand() % (sizeof var_pool / sizeof var_pool[0])];
+    return v;
+}
+
+/*
+ * The next few phrases.  Letters are motifs (A and B are two different
+ * ones from the bank), capital = as written, small = varied; F = a free
+ * wandering phrase, I = an interlude.
+ */
+static void
+new_form(int first)
+{
+    static const char *const forms[] = {
+        "AaBa", "ABab", "AaaI", "AbaI", "FAaI", "AaBbI", "IAaBa", "AFaI",
+    };
+    const char *f = first ? "IAaBa" : forms[xrand() % (sizeof forms / sizeof forms[0])];
+    int a = (int)(xrand() % BANK), b = (a + 1 + (int)(xrand() % (BANK - 1))) % BANK;
+
+    for (form_n = 0; f[form_n] && form_n < FORM_MAX; form_n++) {
+        char c = f[form_n];
+        form_var[form_n] = 0;
+        if (c == 'F')
+            form[form_n] = P_FREE;
+        else if (c == 'I')
+            form[form_n] = P_INTERLUDE;
+        else {
+            form[form_n] = (c == 'A' || c == 'a') ? a : b;
+            if (c == 'a' || c == 'b')
+                form_var[form_n] = pick_var();
+        }
+    }
+    form_pos = 0;
+    if (!first && mood >= 0 && frand() < 0.35f)  /* themes drift over time */
+        mutate_motif(&bank[mood][xrand() % BANK]);
+}
+
+static void
+start_phrase(const mood_info *mi)
+{
+    int was = phrase_kind;
+
+    if (form_pos >= form_n)
+        new_form(0);
+    if (form[form_pos] == P_INTERLUDE && was == P_INTERLUDE && form_pos + 1 < form_n)
+        form_pos++;                     /* no two interludes in a row */
+    phrase_kind = form[form_pos];
+    phrase_var = form_var[form_pos];
+    form_pos++;
+    phrase_step = 0;
+    phrase_on = 1;
+    if (phrase_kind >= 0) {
+        vary(&bank[mi - moods][phrase_kind], phrase_var, &phrase);
+        phrase_anchor = anchor_near((phrase_var & V_UP) ? 9 : 7);
+    } else
+        phrase.len = 16;                /* free and interludes: two bars */
+}
+
+static void
+play_note(const mood_info *mi, int deg, float amp)
+{
+    strike(mi->kind, midi_hz(degree_note(mi, deg, 1)), mi->mel_level * amp,
+           mi->hard * (0.8f + 0.4f * frand()), mi->decay, mi->tone, mi->bright,
+           (frand() - 0.5f) * 0.6f);
+}
+
 static void
 melody_step(const mood_info *mi)
 {
     static const int moves[] = { -2, -1, -1, -1, 1, 1, 1, 2, 3, -3, 0 };
-    int strong = step % 4 == 0;
-    float p;
+    static const int arp[] = { 0, 2, 4, 2, 0, 2, 4, 7 };
+    int strong = step % 4 == 0, i;
 
-    if (phrase_left <= 0) {
-        in_phrase = !in_phrase;
-        if (in_phrase)
-            phrase_left = 8 + (int)(xrand() % 9);
-        else
-            phrase_left = 4 + (int)(xrand() % 9) + (int)((1 - mi->density) * 8);
+    for (i = 0; i < 8; i++)             /* echoes due */
+        if (echoes[i].steps > 0 && --echoes[i].steps == 0)
+            play_note(mi, echoes[i].deg, echoes[i].amp);
+    if (rest_left > 0) {
+        rest_left--;
+        return;
     }
-    phrase_left--;
-    if (!in_phrase)
-        return;
-    p = mi->density * (strong ? 1.5f : step % 2 == 0 ? 1.0f : 0.5f);
-    if (frand() >= p)
-        return;
-    mel_deg += moves[xrand() % (sizeof moves / sizeof moves[0])];
-    if (mel_deg < 4)
-        mel_deg = 4 + (4 - mel_deg);
-    if (mel_deg > 14)
-        mel_deg = 14 - (mel_deg - 14);
-    if ((strong || phrase_left == 0) && !is_chord_tone(mel_deg))
-        mel_deg += is_chord_tone(mel_deg + 1) ? 1 : -1;
-    strike(mi->kind, midi_hz(degree_note(mi, mel_deg, 1)),
-           mi->mel_level * (strong ? 1.0f : 0.6f + 0.3f * frand()),
-           mi->hard * (0.8f + 0.4f * frand()), mi->decay, mi->tone, mi->bright,
-           (frand() - 0.5f) * 0.6f);
+    if (!phrase_on)
+        start_phrase(mi);
+
+    if (phrase_kind >= 0) {             /* a motif */
+        for (i = 0; i < phrase.n; i++) {
+            int deg;
+            float amp;
+            if (phrase.at[i] != phrase_step)
+                continue;
+            deg = fold(phrase_anchor + phrase.deg[i]);
+            if (strong && phrase.acc[i] && frand() < 0.5f)
+                deg = snap_chord(deg);  /* keep accents in the harmony */
+            amp = phrase.acc[i] ? 1.0f : 0.6f + 0.3f * frand();
+            play_note(mi, deg, amp);
+            mel_deg = deg;
+            if ((phrase_var & V_ECHO) && phrase.acc[i]) {
+                int e;
+                for (e = 0; e < 8 && echoes[e].steps > 0; e++)
+                    ;
+                if (e < 8) {
+                    echoes[e].steps = 3;
+                    echoes[e].deg = deg + 7;
+                    echoes[e].amp = amp * 0.35f;
+                }
+            }
+        }
+    } else if (phrase_kind == P_INTERLUDE) {   /* arpeggiate the chord, softly */
+        int every = mi->density > 0.25f ? 2 : 4;
+        if (phrase_step % every == 0)
+            strike(mi->kind,
+                   midi_hz(degree_note(mi, chord_deg + arp[(phrase_step / every) % 8], 1)),
+                   mi->mel_level * 0.35f, mi->hard * 0.6f, mi->decay, mi->tone,
+                   mi->bright * 0.8f, (frand() - 0.5f) * 0.8f);
+    } else {                            /* free: wander the scale */
+        float p = mi->density * (strong ? 1.5f : step % 2 == 0 ? 1.0f : 0.5f);
+        if (frand() < p) {
+            mel_deg += moves[xrand() % (sizeof moves / sizeof moves[0])];
+            if (mel_deg < 4)
+                mel_deg = 4 + (4 - mel_deg);
+            if (mel_deg > 14)
+                mel_deg = 14 - (mel_deg - 14);
+            if (strong && !is_chord_tone(mel_deg))
+                mel_deg = snap_chord(mel_deg);
+            play_note(mi, mel_deg, strong ? 1.0f : 0.6f + 0.3f * frand());
+        }
+    }
+    if (++phrase_step >= phrase.len) {
+        phrase_on = 0;
+        rest_left = (int)((1 - mi->density) * 8) + (int)(xrand() % 4);
+    }
 }
 
 static void
@@ -287,8 +596,10 @@ on_step(void)
             gain_target = 1;
             bar = 0;
             mel_deg = 7;
-            in_phrase = 0;
-            phrase_left = STEPS_PER_BAR;    /* listen to the chord first */
+            phrase_on = 0;
+            rest_left = 0;
+            memset(echoes, 0, sizeof echoes);
+            new_form(1);                    /* open with an interlude */
             step_frames = (long)(RATE * 60 / moods[mood].bpm / 2);
             new_chord(&moods[mood], 1);
         } else if (mood >= 0 && bar % moods[mood].bars_per_chord == 0)
@@ -349,6 +660,16 @@ music_reset(unsigned long seed)
     step = bar = 0;
     step_pos = 0;
     step_frames = (long)(RATE / 2);
+    {
+        int m, k;
+        for (m = 0; m < 4; m++)         /* each depth's themes for this game */
+            for (k = 0; k < BANK; k++)
+                gen_motif(&moods[m], &bank[m][k]);
+    }
+    phrase_on = 0;
+    form_n = form_pos = 0;
+    rest_left = 0;
+    memset(echoes, 0, sizeof echoes);
     memset(pads, 0, sizeof pads);
     memset(struck, 0, sizeof struck);
     memset(comb_buf, 0, sizeof comb_buf);

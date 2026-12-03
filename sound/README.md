@@ -154,13 +154,30 @@ over a drum).
 | abyss | E phrygian | 52 bpm | glass, bells | long chords, sparse |
 | depths | C locrian | 44 bpm | bells, plate | very sparse, low |
 
-Chords change every 2 or 4 bars by a random walk over each mood's short list.
-They play as a soft detuned triangle pad (lowpassed, with a slow drift) over
-a sine bass. The melody moves by steps and small leaps through the scale, in
-phrases with rests, and lands on chord tones on strong beats. Now and then a
-bell marks a bar. A mood change waits for the next bar line, and depth 0
-(death) fades the music out. Everything goes through a small Freeverb-style
-reverb (4 combs and 2 allpasses per side). It costs about 1% of one CPU core.
+Chords change every 2 or 4 bars by a random walk over each mood's short list,
+sometimes with the 7th added. They play as a soft detuned triangle pad
+(lowpassed, with a slow drift) over a sine bass.
+
+The melody is built from **motifs**: short figures, each a rhythm and a
+contour. Each depth gets three, made up when the game starts, so a depth
+keeps its own themes for the whole game. They also drift: after a group of
+phrases, one note of a motif sometimes moves by a step or by an eighth.
+Phrases follow small **forms** such as `A a B a`, `A a a I` or `F A a I`:
+
+- capital letters play a motif as written;
+- small letters play a **variation** of it, made of one or two of: inverted,
+  backwards, at half speed, thinned out, passing notes filled in, moved up a
+  chord tone, a soft echo an octave up, or ending on a different chord tone;
+- `F` is a free phrase that wanders the scale;
+- `I` is an interlude, where the melody rests and the chord is softly
+  arpeggiated.
+
+Each phrase starts on a tone of the chord playing at the time, and accents
+lean into the harmony. Rests between phrases are longer deeper down. Now and
+then a bell marks a bar. A new depth opens with an interlude. A mood change
+waits for the next bar line, and depth 0 (death) fades the music out.
+Everything goes through a small Freeverb-style reverb (4 combs and 2
+allpasses per side). It costs about 1% of one CPU core.
 
 ## In-game settings
 
