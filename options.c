@@ -47,7 +47,7 @@ static bool	sf_shown;	/* see_floor as last drawn on the map */
  * Volume sliders.  o_opt points at one of these ids; the value itself
  * lives in the sound module.
  */
-static int	slider_volume = 0, slider_ambience = 1;
+static int	slider_volume = 0, slider_ambience = 1, slider_music = 2;
 void	put_slider(void *vp);
 int	get_slider(void *vp, WINDOW *win);
 static int	slider_get(int id);
@@ -94,10 +94,12 @@ OPTION	optlist[] = {
     {"file",	 "Save file",
 		 file_name,	put_str,	get_str		},
 #ifdef ROGUE_SOUND
-    {"volume",	 "Sound effects volume",
+    {"volume",	 "Master volume",
 		 &slider_volume,	put_slider,	get_slider	},
     {"ambience", "Ambience volume",
 		 &slider_ambience,	put_slider,	get_slider	},
+    {"music",	 "Music volume",
+		 &slider_music,	put_slider,	get_slider	},
 #endif
 };
 
@@ -233,7 +235,8 @@ put_inv_t(void *ip)
 static int
 slider_get(int id)
 {
-    return id == slider_ambience ? snd_get_ambience_volume() : snd_get_volume();
+    return id == slider_ambience ? snd_get_ambience_volume() :
+	   id == slider_music ? snd_get_music_volume() : snd_get_volume();
 }
 
 static void
@@ -241,6 +244,8 @@ slider_set(int id, int value)
 {
     if (id == slider_ambience)
 	snd_set_ambience_volume(value);
+    else if (id == slider_music)
+	snd_set_music_volume(value);
     else
 	snd_set_volume(value);
 }

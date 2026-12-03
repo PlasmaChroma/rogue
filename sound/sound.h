@@ -85,7 +85,15 @@ void        snd_set_ambience_volume(int volume);    /* 0..100, default 60 */
 int         snd_get_ambience_volume(void);
 
 /*
- * Volume settings as a tiny text file ("volume=80", "ambience=60").
+ * Procedural music (music.c) follows snd_ambience's depth: one mood per
+ * ambience tier, silent at depth 0.  Master volume applies on top.
+ */
+void        snd_set_music_volume(int volume);       /* 0..100, default 40 */
+int         snd_get_music_volume(void);
+
+/*
+ * Volume settings as a tiny text file ("volume=80", "ambience=60",
+ * "music=40").
  * Load is fine before snd_init; a missing file keeps the defaults.
  * Both return 1 on success.
  */

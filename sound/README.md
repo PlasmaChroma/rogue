@@ -1,7 +1,7 @@
-# Rogue sound system (prototype, not yet integrated)
+# Rogue sound system
 
-Self-contained sound effects and ambience for the Windows build. Nothing in
-the game's build references this folder yet; it builds and runs on its own.
+Sound effects, ambience and procedural music for the Windows build. The game
+uses it (see "Integration" below), and it also builds and runs on its own.
 
 ## Layout
 
@@ -12,8 +12,10 @@ the game's build references this folder yet; it builds and runs on its own.
 | `sound_backend.h` | Contract between the mixer and a platform audio device. |
 | `sound_win32.c` | waveOut device (winmm only, no third-party code). |
 | `sound_null.c` | No-audio backend for the Unix curses build; every call is a no-op. |
+| `modal.c/.h` | Small modal (physical-model) synth: struck strings, bars, marimba bars, drum heads, plates, bells, glass. |
+| `music.c/.h` | Procedural background music, rendered in the mixer. |
 | `tools/gen_placeholders.c` | Synthesizes original placeholder WAVs for every event and ambience slot. |
-| `tools/snd_demo.c` | Console test bench. **Plays audio out loud** (except `check`). |
+| `tools/snd_demo.c` | Console test bench. **Plays audio out loud** (except `check`, `silent` and `musicwav`). |
 | `tools/import_kenney.ps1` | Converts the two Kenney packs into `assets/kenney/`. |
 | `assets/kenney/` | Real CC0 sounds for 16 events plus 2 ambience kinds (see below). |
 | `assets/placeholder/` | Output of `gen_placeholders` (git-ignored; regenerate any time). Fills every gap. |
@@ -29,6 +31,8 @@ sound\build\Release\snd_demo.exe sound\assets\placeholder all         # every ev
 sound\build\Release\snd_demo.exe sound\assets\placeholder fight       # overlapping combat
 sound\build\Release\snd_demo.exe sound\assets\placeholder descend 15  # ambience tiers 1 -> 22
 sound\build\Release\snd_demo.exe sound\assets\placeholder amb 18 60   # hold one depth
+sound\build\Release\snd_demo.exe sound\assets\placeholder silent 60  # soak test at volume 0
+sound\build\Release\snd_demo.exe musicwav music.wav 45                 # music for each depth -> WAV
 ```
 
 (`cmake` here is the one that ships with Visual Studio; `build.ps1` shows how
@@ -111,13 +115,60 @@ It has two layers:
 | abyss | 14-20 | low drone | gusts, rumbles, creaks, some eerie | 9-25 s | 55% |
 | depths | 21+ | lowest, loudest drone | rumbles and eerie moans | 10-28 s | 65% |
 
+## Physically modelled sounds
+
+`modal.c` rings a struck object as a bank of decaying resonators ("modes"),
+one per partial, tuned to that object's textbook frequency ratios: harmonic
+for a string; 1 : 2.76 : 5.40 ... for a free bar; 1 : 4 : 10 for a marimba
+bar; the Bessel-function zeros for a round drum head; (p, q) modes for a
+plate; and typical bell and wine-glass partials. Three things shape the
+sound beyond the material:
+
+- **strike position:** each mode is weighted by its mode shape at the strike point;
+- **tone:** higher modes die faster (`decay / ratio^tone`), which makes wood sound woody;
+- **mallet hardness:** the strike is an impulse smoothed by a lowpass, so a
+  soft mallet barely excites the upper modes.
+
+Any signal can excite the resonators. `gen_placeholders` rubs noise into
+glass for `amb_eerie` and thumps a big membrane for `amb_rumble`.
+
+The ideas follow modal synthesizers such as the Plonk module (a resonator
+bank, strike-position gains, frequency-dependent damping, a lowpassed mallet
+pulse). No code or tables from it are used: the ratios and shapes here come
+from the physics.
+
+The placeholders for events that no recorded pack covers are modal now:
+`quaff` (glass clink and gulps), `zap` (noise rung through a thin plate),
+`secret` (two hollow knocks and a glint), `teleport` (a rising glass run),
+`level_up` and `win` (marimba, then a bell), `death` (a low bell tolling twice
+over a drum).
+
+## Music
+
+`music.c` composes and plays music in the mixer, following the ambience tier:
+
+| Tier | Mode | Tempo | Melody instrument | Feel |
+|---|---|---|---|---|
+| shallow | D dorian | 76 bpm | marimba | most active |
+| deep | A aeolian | 62 bpm | soft bars | calmer |
+| abyss | E phrygian | 52 bpm | glass, bells | long chords, sparse |
+| depths | C locrian | 44 bpm | bells, plate | very sparse, low |
+
+Chords change every 2 or 4 bars by a random walk over each mood's short list.
+They play as a soft detuned triangle pad (lowpassed, with a slow drift) over
+a sine bass. The melody moves by steps and small leaps through the scale, in
+phrases with rests, and lands on chord tones on strong beats. Now and then a
+bell marks a bar. A mood change waits for the next bar line, and depth 0
+(death) fades the music out. Everything goes through a small Freeverb-style
+reverb (4 combs and 2 allpasses per side). It costs about 1% of one CPU core.
+
 ## In-game settings
 
-The options screen (`O`) has two sliders at the bottom: **Sound effects
-volume** and **Ambience volume**. Use ←/→ or h/l to move 5% (H/L to move 20%)
+The options screen (`O`) has three sliders at the bottom: **Master
+volume** (scales everything), **Ambience volume** and **Music volume**. Use ←/→ or h/l to move 5% (H/L to move 20%)
 and Enter to accept. Changes are heard immediately. They're saved to
 `rogue-sound.ini` beside the save file (your Documents folder) and loaded at
-startup. `ROGUEOPTS=volume=60,ambience=40` also works and wins over the file.
+startup. `ROGUEOPTS=volume=60,ambience=40,music=30` also works and wins over the file.
 
 ## Integration (done)
 
@@ -182,7 +233,7 @@ sound\build\Release\snd_demo.exe "sound/assets/kenney;sound/assets/placeholder" 
 
 | Covered by Kenney (16 events + 2 ambience) | Still placeholder (8 events + the rest of ambience) |
 |---|---|
-| hits, crits, misses, monster hits/misses/deaths, throw, pickup, gold, drop, equip, unequip, read, stairs (3 footsteps stitched together), door, trap, `amb_creak`, `amb_stone` (distant pickaxe) | `quaff`, `zap`, `eat`, `secret`, `teleport`, `level_up`, `death`, `win`, all four ambience beds, `amb_drip`, `amb_gust`, `amb_rumble`, `amb_eerie` |
+| hits, crits, misses, monster hits/misses/deaths, throw, pickup, gold, drop, equip, unequip, read, stairs (3 footsteps stitched together), door, trap, `amb_creak`, `amb_stone` (distant pickaxe) | `quaff`, `zap`, `eat`, `secret`, `teleport`, `level_up`, `death`, `win` (all but `eat` physically modelled), all four ambience beds, `amb_drip`, `amb_gust`, `amb_rumble`, `amb_eerie` |
 
 To regenerate the folder or change which file maps to which event, edit the
 `$map` table in `tools/import_kenney.ps1` and rerun it. It needs the two zips

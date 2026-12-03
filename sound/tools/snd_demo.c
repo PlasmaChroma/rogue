@@ -7,11 +7,18 @@
  *     snd_demo <sound-dir> check      load only; report what was found
  *     snd_demo <sound-dir> descend [secs-per-tier]   tour ambience tiers
  *     snd_demo <sound-dir> amb <depth> [secs]        hold one depth
+ *     snd_demo <sound-dir> silent [secs]             soak test at volume 0
+ *     snd_demo musicwav <out.wav> [secs-per-mood]    render the music for
+ *         each depth mood into a WAV file (no audio device; prints levels)
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <time.h>
 #include "../sound.h"
+#include "../sound_backend.h"
+#include "../music.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -20,6 +27,59 @@
 #include <unistd.h>
 #define sleep_ms(ms) usleep((ms) * 1000)
 #endif
+
+static void
+put16(FILE *fp, unsigned v) { fputc((int)(v & 255), fp); fputc((int)((v >> 8) & 255), fp); }
+static void
+put32(FILE *fp, unsigned long v) { put16(fp, (unsigned)(v & 0xFFFF)); put16(fp, (unsigned)(v >> 16)); }
+
+/* offline: run the music engine for each mood, write it to a WAV file */
+static int
+music_wav(const char *path, int secs)
+{
+    static long acc[1024 * 2];
+    static const char *const names[] = { "shallow", "deep", "abyss", "depths", "fadeout" };
+    FILE *fp = fopen(path, "wb");
+    long frames = (long)secs * SND_RATE, done, total = 4 * frames + 4L * SND_RATE;
+    int mood, i;
+    clock_t t0 = clock();
+
+    if (fp == NULL) {
+        perror(path);
+        return 1;
+    }
+    fwrite("RIFF", 1, 4, fp); put32(fp, 36 + (unsigned long)total * 4);
+    fwrite("WAVEfmt ", 1, 8, fp); put32(fp, 16);
+    put16(fp, 1); put16(fp, 2); put32(fp, SND_RATE); put32(fp, SND_RATE * 4UL);
+    put16(fp, 4); put16(fp, 16);
+    fwrite("data", 1, 4, fp); put32(fp, (unsigned long)total * 4);
+    music_reset(12345);
+    for (mood = 0; mood <= 4; mood++) {
+        long peak = 0, len = mood < 4 ? frames : 4L * SND_RATE;
+        double sq = 0;
+        music_set_mood(mood < 4 ? mood : -1);       /* last: fade out */
+        for (done = 0; done < len; done += 1024) {
+            int n = len - done < 1024 ? (int)(len - done) : 1024;
+            memset(acc, 0, sizeof acc);
+            music_render(acc, n, 100);
+            for (i = 0; i < n * 2; i++) {
+                long v = acc[i] * 80 / 100;         /* default master volume */
+                long a = v < 0 ? -v : v;
+                if (a > peak) peak = a;
+                sq += (double)v * v;
+                v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+                put16(fp, (unsigned)(short)v & 0xFFFF);
+            }
+        }
+        printf("  %-8s peak %6ld  rms %7.0f%s\n",
+               names[mood],
+               peak, sqrt(sq / (2.0 * len)), peak > 32767 ? "  CLIPS" : "");
+    }
+    fclose(fp);
+    printf("wrote %s: %.0f s of audio in %.2f s CPU\n", path, (double)total / SND_RATE,
+           (double)(clock() - t0) / CLOCKS_PER_SEC);
+    return 0;
+}
 
 static void
 report(void)
@@ -43,6 +103,8 @@ main(int argc, char **argv)
     const char *mode = argc > 2 ? argv[2] : "all";
 
     setvbuf(stdout, NULL, _IONBF, 0);       /* keep progress visible in pipes */
+    if (argc > 2 && strcmp(argv[1], "musicwav") == 0)
+        return music_wav(argv[2], argc > 3 ? atoi(argv[3]) : 45);
     if (argc < 2) {
         fprintf(stderr, "usage: %s <sound-dir> [all|fight|check|descend [s]|amb <depth> [s]|<event>]\n",
                 argv[0]);

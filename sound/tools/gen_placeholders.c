@@ -1,8 +1,10 @@
 /*
- * gen_placeholders.c -- synthesize simple retro placeholder WAVs for
- * every Rogue sound event, so the sound system can be heard and tuned
- * before real assets are chosen.  Output is original, so no licensing
- * questions.  Writes mono 16-bit 22050 Hz (which also exercises the
+ * gen_placeholders.c -- synthesize placeholder WAVs for every Rogue
+ * sound event, so the sound system can be heard and tuned before real
+ * assets are chosen.  Simple oscillator/noise effects, plus physically
+ * modelled ones (struck glass, plates, bars, bells, drums: ../modal.c)
+ * for the magic and fanfare events that no recorded pack covers.
+ * Output is original, so no licensing questions.  Writes mono 16-bit 22050 Hz (which also exercises the
  * loader's resampler).
  *
  *     gen_placeholders <output-dir>
@@ -11,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "../modal.h"
 
 #define RATE 22050
 #define PI   3.14159265358979
@@ -53,18 +57,11 @@ static const sfx table[] = {
     { "drop",          {{ TRI, 300, 120, 120, 1, .6, 0 }} },
     { "equip",         {{ NOISE, 2500, 1200, 60, 1, .4, 0 }, { TRI, 500, 450, 120, 1, .4, 40 }} },
     { "unequip",       {{ TRI, 450, 500, 100, 1, .4, 0 }, { NOISE, 1200, 2500, 60, 1, .3, 60 }} },
-    { "quaff",         {{ SINE, 300, 700, 90, 5, .5, 0 }, { SINE, 350, 800, 90, 5, .5, 110 }, { SINE, 400, 900, 90, 5, .5, 220 }} },
     { "read",          {{ NOISE, 5000, 2000, 250, 60, .25, 0 }, { SINE, 880, 1320, 300, 80, .25, 150 }} },
-    { "zap",           {{ SAW, 1800, 200, 280, 2, .45, 0 }, { SQUARE, 2400, 300, 280, 2, .2, 0 }} },
     { "eat",           {{ NOISE, 700, 500, 70, 2, .5, 0 }, { NOISE, 700, 500, 70, 2, .5, 140 }, { NOISE, 700, 500, 70, 2, .5, 280 }} },
     { "stairs",        {{ TRI, 392, 392, 110, 2, .5, 0 }, { TRI, 330, 330, 110, 2, .5, 110 }, { TRI, 262, 262, 110, 2, .5, 220 }, { TRI, 196, 196, 250, 2, .5, 330 }} },
     { "door",          {{ SAW, 160, 110, 220, 20, .25, 0 }} },
-    { "secret",        {{ SINE, 1047, 1047, 120, 3, .4, 0 }, { SINE, 1568, 1568, 260, 3, .4, 100 }} },
     { "trap",          {{ SQUARE, 90, 60, 200, 1, .5, 0 }, { NOISE, 300, 100, 200, 1, .6, 0 }} },
-    { "teleport",      {{ SINE, 200, 2400, 450, 10, .45, 0 }, { SQUARE, 210, 2500, 450, 10, .15, 0 }} },
-    { "level_up",      {{ SQUARE, 523, 523, 100, 2, .35, 0 }, { SQUARE, 659, 659, 100, 2, .35, 100 }, { SQUARE, 784, 784, 100, 2, .35, 200 }, { SQUARE, 1047, 1047, 300, 2, .35, 300 }} },
-    { "death",         {{ SQUARE, 392, 392, 300, 5, .4, 0 }, { SQUARE, 370, 370, 300, 5, .4, 300 }, { SQUARE, 349, 349, 300, 5, .4, 600 }, { SQUARE, 330, 160, 900, 5, .4, 900 }} },
-    { "win",           {{ SQUARE, 523, 523, 150, 2, .35, 0 }, { SQUARE, 659, 659, 150, 2, .35, 150 }, { SQUARE, 784, 784, 150, 2, .35, 300 }, { SQUARE, 1047, 1047, 600, 2, .35, 450 }} },
 };
 
 static double
@@ -301,17 +298,6 @@ shot_gust(long i, long n, int var, double *st)
     return (st[0] - st[1]) * env;
 }
 
-/* distant rumble: very low filtered noise with a lumpy envelope */
-static double
-shot_rumble(long i, long n, int var, double *st)
-{
-    double x = (double)i / n;
-    double env = pow(sin(PI * x), 1.5) * (0.7 + 0.3 * sin(2 * PI * x * (3 + var)));
-    st[0] += lp_coef(70 + var * 15) * (white() - st[0]);
-    st[1] += lp_coef(70 + var * 15) * (st[0] - st[1]);
-    return st[1] * env;
-}
-
 /* creak: slowly bending sawtooth buzz with a grainy amplitude */
 static double
 shot_creak(long i, long n, int var, double *st)
@@ -340,27 +326,215 @@ shot_stone(long i, long n, int var, double *st)
     return v;
 }
 
-/* eerie: two detuned sines gliding down, a far-off moan */
-static double
-shot_eerie(long i, long n, int var, double *st)
+/* ------------------------------------------------------------------ */
+/* Modal (physically modelled) effects -- see ../modal.h               */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int   kind;
+    float freq, decay, tone, pos, bright, stretch;
+    float amp;
+    float hard;         /* mallet hardness Hz; 0 = no mallet */
+    float noise_ms;     /* >0: also excite with a noise burst this long */
+    float at_ms;
+} strike;
+
+#define MAX_STRIKES 8
+
+typedef struct {
+    const char *file;
+    double      secs;
+    strike      s[MAX_STRIKES];
+    int         bubbles;        /* quaff: rising gulps after the clink */
+} modal_sfx;
+
+static const modal_sfx modal_table[] = {
+    /* a glass bottle clinks, then three gulps */
+    { "quaff", 0.85, {
+        { MODAL_GLASS, 1250, 0.9f, 0.5f, 0.30f, 0.6f, 0, 1.0f, 5000, 0, 0 } }, 1 },
+    /* a wand's charge rings through a thin metal plate, with a glassy edge */
+    { "zap", 1.4, {
+        { MODAL_PLATE, 420, 1.2f, 0.3f, 0.21f, 0.9f, 0.4f, 0.8f, 0, 90, 0 },
+        { MODAL_GLASS, 2350, 0.6f, 0.4f, 0.20f, 0.8f, 0, 0.35f, 7000, 0, 20 } } },
+    /* knock knock on hollow stone-and-wood, then a faint glint */
+    { "secret", 1.0, {
+        { MODAL_BAR, 170, 0.30f, 1.6f, 0.10f, 0.5f, 0, 1.0f, 2200, 0, 0 },
+        { MODAL_BAR, 205, 0.30f, 1.6f, 0.12f, 0.5f, 0, 0.9f, 2200, 0, 130 },
+        { MODAL_GLASS, 1568, 0.7f, 0.5f, 0.25f, 0.5f, 0, 0.25f, 6000, 0, 300 } } },
+    /* a quick rising run of glass */
+    { "teleport", 1.3, {
+        { MODAL_GLASS, 587, 0.7f, 0.5f, 0.3f, 0.6f, 0, 0.6f, 5000, 0, 0 },
+        { MODAL_GLASS, 784, 0.7f, 0.5f, 0.3f, 0.6f, 0, 0.6f, 5000, 0, 50 },
+        { MODAL_GLASS, 1046, 0.7f, 0.5f, 0.3f, 0.6f, 0, 0.6f, 5000, 0, 100 },
+        { MODAL_GLASS, 1397, 0.7f, 0.5f, 0.3f, 0.6f, 0, 0.6f, 5000, 0, 150 },
+        { MODAL_GLASS, 1865, 0.9f, 0.5f, 0.3f, 0.6f, 0, 0.6f, 5000, 0, 200 },
+        { MODAL_PLATE, 900, 0.8f, 0.4f, 0.3f, 0.8f, 0.3f, 0.25f, 0, 250, 0 } } },
+    /* marimba arpeggio */
+    { "level_up", 1.6, {
+        { MODAL_MARIMBA, 523, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 0 },
+        { MODAL_MARIMBA, 659, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 110 },
+        { MODAL_MARIMBA, 784, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 220 },
+        { MODAL_MARIMBA, 1047, 1.3f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 330 },
+        { MODAL_BELL, 1047, 1.2f, 0.6f, 0.3f, 0.5f, 0, 0.15f, 4000, 0, 330 } } },
+    /* longer marimba run, then a bell */
+    { "win", 4.0, {
+        { MODAL_MARIMBA, 523, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 0 },
+        { MODAL_MARIMBA, 659, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 140 },
+        { MODAL_MARIMBA, 784, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 280 },
+        { MODAL_MARIMBA, 1047, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 420 },
+        { MODAL_MARIMBA, 1319, 1.1f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 560 },
+        { MODAL_MARIMBA, 1568, 1.4f, 1.0f, 0.22f, 0.4f, 0, 1.0f, 1600, 0, 700 },
+        { MODAL_BELL, 523, 3.2f, 0.5f, 0.3f, 0.6f, 0, 0.2f, 3000, 0, 900 } } },
+    /* a low bell tolls twice over a dull drum */
+    { "death", 5.0, {
+        { MODAL_MEMBRANE, 55, 1.2f, 0.8f, 0.1f, 0.3f, 0, 0.9f, 300, 0, 0 },
+        { MODAL_BELL, 147, 3.5f, 0.6f, 0.3f, 0.5f, 0, 1.0f, 1500, 0, 0 },
+        { MODAL_BELL, 147, 3.0f, 0.6f, 0.35f, 0.5f, 0, 0.8f, 1500, 0, 1700 } } },
+};
+
+/* add one strike into buf (mono, RATE) */
+static void
+add_strike(double *buf, long n, const strike *s)
 {
-    double x = (double)i / n, t = (double)i / RATE;
-    double f = (220 + var * 37) * pow(0.75, x);
-    (void)st;
-    return pow(sin(PI * x), 2) *
-           (sin(2 * PI * f * t) + 0.7 * sin(2 * PI * f * 1.007 * t + 1));
+    modal_res m;
+    modal_mallet e;
+    modal_params p;
+    long start = (long)(s->at_ms * RATE / 1000), noise = (long)(s->noise_ms * RATE / 1000);
+    long i;
+    double lp = 0, a = lp_coef(3000);
+
+    memset(&e, 0, sizeof e);
+    p.freq = s->freq; p.decay = s->decay; p.tone = s->tone; p.position = s->pos;
+    p.bright = s->bright; p.stretch = s->stretch; p.modes = 0;
+    modal_setup(&m, s->kind, &p, (float)RATE, 0);
+    if (s->hard > 0)
+        mallet_strike(&e, 1.0f, s->hard, (float)RATE);
+    for (i = start; i < n; i++) {
+        long d = i - start;
+        double x = s->hard > 0 ? mallet_tick(&e) : 0;
+        if (d < noise) {                /* a swelling then fading hiss */
+            double w = (double)d / noise;
+            lp += a * (white() - lp);
+            x += lp * sin(PI * w) * 0.08;
+        }
+        buf[i] += modal_tick(&m, (float)x) * s->amp;
+    }
+}
+
+static int
+make_modal(const char *dir, const modal_sfx *fx)
+{
+    long n = (long)(fx->secs * RATE), i;
+    double *buf = (double *)calloc((size_t)n, sizeof(double));
+    int k, ok;
+
+    if (buf == NULL)
+        return 0;
+    nseed = 4242;
+    for (k = 0; k < MAX_STRIKES && fx->s[k].amp > 0; k++)
+        add_strike(buf, n, &fx->s[k]);
+    if (fx->bubbles)                    /* three rising gulps */
+        for (k = 0; k < 3; k++) {
+            long at = (long)((0.20 + k * 0.14) * RATE), len = (long)(0.09 * RATE);
+            double ph = 0;
+            for (i = 0; i < len && at + i < n; i++) {
+                double x = (double)i / len, f = (260 + 40 * k) * pow(2.4, x);
+                ph += f / RATE;
+                buf[at + i] += 0.35 * sin(2 * PI * ph) * sin(PI * x) * sin(PI * x);
+            }
+        }
+    for (i = 0; i < n / 20; i++)        /* gentle fade over the last 5% */
+        buf[n - 1 - i] *= (double)i / (n / 20);
+    ok = write_wav(dir, fx->file, buf, NULL, n, 0.7);
+    free(buf);
+    return ok;
+}
+
+/* bowed glass: noise rubbed slowly around a glass, the pitch sagging */
+static void
+fill_eerie(double *buf, long n, int var)
+{
+    modal_res m;
+    modal_params p;
+    double lp = 0, a = lp_coef(1200);
+    float f0 = 190.0f + var * 29.0f;
+    long i;
+
+    p.freq = f0; p.decay = 2.5f; p.tone = 0.4f; p.position = 0.2f + var * 0.04f;
+    p.bright = 0.6f; p.stretch = 0; p.modes = 0;
+    modal_setup(&m, MODAL_GLASS, &p, (float)RATE, 0);
+    for (i = 0; i < n; i++) {
+        double x = (double)i / n, env = pow(sin(PI * x), 1.5);
+        if ((i & 255) == 0) {           /* retune without stopping the ring */
+            p.freq = f0 * (float)pow(0.85, x);
+            modal_setup(&m, MODAL_GLASS, &p, (float)RATE, 1);
+        }
+        lp += a * (white() - lp);
+        buf[i] = modal_tick(&m, (float)(lp * env * 0.02));
+    }
+}
+
+/* distant drums in the deep: soft thumps on a big membrane, rumbling */
+static void
+fill_rumble(double *buf, long n, int var)
+{
+    modal_res m;
+    modal_mallet e;
+    modal_params p;
+    double lp = 0, lp2 = 0, a = lp_coef(120);
+    long i, next = 0;
+    int hits = 0;
+
+    memset(&e, 0, sizeof e);
+    p.freq = 42.0f + var * 5.0f; p.decay = 2.2f; p.tone = 1.0f; p.position = 0.15f;
+    p.bright = 0.3f; p.stretch = 0; p.modes = 0;
+    modal_setup(&m, MODAL_MEMBRANE, &p, (float)RATE, 0);
+    for (i = 0; i < n; i++) {
+        double x = (double)i / n;
+        float in;
+        if (i == next && hits < 2 + var % 3) {
+            mallet_strike(&e, (float)(0.6 + 0.4 * (white() + 1) / 2), 250.0f, (float)RATE);
+            next = i + (long)((0.35 + 0.25 * (white() + 1)) * RATE);
+            hits++;
+        }
+        lp += a * (white() - lp);
+        lp2 += a * (lp - lp2);
+        in = mallet_tick(&e) + (float)(lp2 * pow(sin(PI * x), 2) * 0.05);
+        buf[i] = modal_tick(&m, in);
+    }
+}
+
+static int
+make_fill(const char *dir, const char *name, double seconds,
+          void (*fill)(double *, long, int), int var, double gain)
+{
+    long n = (long)(seconds * RATE), i, fade = RATE / 10;
+    double *buf = (double *)calloc((size_t)n, sizeof(double));
+    int ok;
+
+    if (buf == NULL)
+        return 0;
+    fill(buf, n, var);
+    for (i = 0; i < fade && i < n; i++)
+        buf[n - 1 - i] *= (double)i / fade;
+    ok = write_wav(dir, name, buf, NULL, n, gain);
+    free(buf);
+    return ok;
 }
 
 static int
 make_ambience(const char *dir)
 {
-    static const struct { const char *name; double secs; shot_fn fn; double gain; } kinds[] = {
-        { "amb_drip",   0.45, shot_drip,   0.55 },
-        { "amb_gust",   3.0,  shot_gust,   0.50 },
-        { "amb_rumble", 3.5,  shot_rumble, 0.70 },
-        { "amb_creak",  1.6,  shot_creak,  0.40 },
-        { "amb_stone",  0.8,  shot_stone,  0.45 },
-        { "amb_eerie",  4.0,  shot_eerie,  0.30 },
+    static const struct {
+        const char *name; double secs; shot_fn fn;
+        void (*fill)(double *, long, int); double gain;
+    } kinds[] = {
+        { "amb_drip",   0.45, shot_drip,   NULL,        0.55 },
+        { "amb_gust",   3.0,  shot_gust,   NULL,        0.50 },
+        { "amb_rumble", 3.5,  NULL,        fill_rumble, 0.70 },
+        { "amb_creak",  1.6,  shot_creak,  NULL,        0.40 },
+        { "amb_stone",  0.8,  shot_stone,  NULL,        0.45 },
+        { "amb_eerie",  4.0,  NULL,        fill_eerie,  0.30 },
     };
     char name[64];
     size_t k;
@@ -375,7 +549,10 @@ make_ambience(const char *dir)
         for (v = 1; v <= AMB_VARIANTS; v++) {
             sprintf(name, "%s_%d", kinds[k].name, v);
             nseed = 99991UL * (unsigned long)(v + 7 * (int)k);   /* distinct noise */
-            ok += make_shot(dir, name, kinds[k].secs * (0.75 + 0.1 * v),
+            ok += kinds[k].fill != NULL
+                ? make_fill(dir, name, kinds[k].secs * (0.75 + 0.1 * v),
+                            kinds[k].fill, v, kinds[k].gain)
+                : make_shot(dir, name, kinds[k].secs * (0.75 + 0.1 * v),
                             kinds[k].fn, v, kinds[k].gain);
         }
     return ok;
@@ -385,7 +562,7 @@ int
 main(int argc, char **argv)
 {
     size_t i;
-    int ok = 0, amb;
+    int ok = 0, mok = 0, amb;
     const int amb_expected = 4 + 6 * AMB_VARIANTS;
 
     if (argc != 2) {
@@ -398,8 +575,16 @@ main(int argc, char **argv)
         else
             fprintf(stderr, "failed: %s\n", table[i].file);
     }
+    for (i = 0; i < sizeof modal_table / sizeof modal_table[0]; i++) {
+        if (make_modal(argv[1], &modal_table[i]))
+            mok++;
+        else
+            fprintf(stderr, "failed: %s\n", modal_table[i].file);
+    }
     amb = make_ambience(argv[1]);
-    printf("wrote %d effect and %d ambience placeholder sounds to %s\n",
-           ok, amb, argv[1]);
-    return ok == (int)(sizeof table / sizeof table[0]) && amb == amb_expected ? 0 : 1;
+    printf("wrote %d effect, %d modal and %d ambience placeholder sounds to %s\n",
+           ok, mok, amb, argv[1]);
+    return ok == (int)(sizeof table / sizeof table[0]) &&
+           mok == (int)(sizeof modal_table / sizeof modal_table[0]) &&
+           amb == amb_expected ? 0 : 1;
 }

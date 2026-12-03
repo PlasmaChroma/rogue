@@ -12,6 +12,7 @@
 #include <string.h>
 #include "sound.h"
 #include "sound_backend.h"
+#include "music.h"
 
 #define MAX_VARIANTS  8
 #define MAX_VOICES    24
@@ -107,6 +108,7 @@ static bed           bedslot[2];
 static int           amb_tier_now = -1;     /* -1 = off; audio thread reads */
 static long          amb_countdown;         /* frames to next one-shot */
 static int           amb_volume = 60;       /* 0..100 */
+static int           music_volume = 40;     /* 0..100 */
 static unsigned long amb_rng = 0x6C078965UL;
 
 typedef struct {
@@ -546,7 +548,7 @@ mix(short *out, int frames)
 {
     static long acc[2048 * 2];
     int  i, v, chunk;
-    long vol, avol;
+    long vol, avol, mvol;
 
     while (frames > 0) {
         chunk = frames > 2048 ? 2048 : frames;
@@ -554,8 +556,10 @@ mix(short *out, int frames)
         snd_backend_lock();
         vol = enabled ? master : 0;
         avol = amb_volume;              /* applied on top of master */
+        mvol = music_volume;
         amb_tick_locked(chunk);
         mix_beds_locked(acc, chunk, avol);
+        music_render(acc, chunk, (int)mvol);
         for (v = 0; v < MAX_VOICES; v++) {
             voice *vc = &voices[v];
             long gl, gr;
@@ -672,7 +676,10 @@ snd_init(const char *dir)
     memset(voices, 0, sizeof voices);
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
-    if (total == 0 || !snd_backend_open(mix)) {
+    music_reset(rng);
+    /* the music needs no files, so start even when no samples were found */
+    (void)total;
+    if (!snd_backend_open(mix)) {
         snd_shutdown();
         return 0;
     }
@@ -813,6 +820,7 @@ snd_ambience(int depth)
             bedslot[b].dir = 1;
         }
         amb_tier_now = tier;
+        music_set_mood(tier);
         if (tier >= 0)
             amb_countdown = (long)SND_RATE * 2;     /* first sound soon-ish */
     }
@@ -833,6 +841,8 @@ snd_load_settings(const char *path)
             snd_set_volume(v);
         else if (sscanf(line, " ambience = %d", &v) == 1)
             snd_set_ambience_volume(v);
+        else if (sscanf(line, " music = %d", &v) == 1)
+            snd_set_music_volume(v);
     }
     fclose(fp);
     return 1;
@@ -845,8 +855,8 @@ snd_save_settings(const char *path)
 
     if ((fp = fopen(path, "w")) == NULL)
         return 0;
-    fprintf(fp, "# Rogue sound settings (0-100)\nvolume=%d\nambience=%d\n",
-            master, amb_volume);
+    fprintf(fp, "# Rogue sound settings (0-100)\nvolume=%d\nambience=%d\nmusic=%d\n",
+            master, amb_volume, music_volume);
     return fclose(fp) == 0;
 }
 
@@ -860,6 +870,18 @@ int
 snd_get_ambience_volume(void)
 {
     return amb_volume;
+}
+
+void
+snd_set_music_volume(int volume)
+{
+    music_volume = volume < 0 ? 0 : volume > 100 ? 100 : volume;
+}
+
+int
+snd_get_music_volume(void)
+{
+    return music_volume;
 }
 
 void
