@@ -693,14 +693,14 @@ snd_init(const char *dir)
 int
 snd_init_default(void)
 {
-    char exe[300], list[3 * 320 + 8];
+    char exe[300], list[4 * 320 + 8];
     const char *env = getenv("ROGUE_SOUND_DIR");
 
     if (env != NULL && *env != '\0')
         return snd_init(env);
     snd_backend_exe_dir(exe, (int)sizeof exe);
-    sprintf(list, "%.299s/sounds/custom;%.299s/sounds/kenney;%.299s/sounds/placeholder",
-            exe, exe, exe);
+    sprintf(list, "%.299s/sounds/custom;%.299s/sounds/modeled;%.299s/sounds/kenney;%.299s/sounds/placeholder",
+            exe, exe, exe, exe);
     return snd_init(list);
 }
 

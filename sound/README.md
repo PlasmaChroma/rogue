@@ -206,10 +206,10 @@ The notes below record where everything went:
 1. **CMakeLists.txt:** add `sound/sound.c sound/sound_win32.c` to the
    `rogue` target, add `sound` to the include dirs, and link `winmm`.
    (Unix: add `sound/sound.c sound/sound_null.c` to the Makefile.)
-2. **Startup/shutdown:** call `snd_init("<exe dir>/sounds/kenney;<exe dir>/sounds/placeholder")`
-   after the window is up (a `;`-separated search list where the first folder
-   with a sound wins, so a `sounds/custom` folder could go first for
-   overrides), and `snd_shutdown()` on exit.
+2. **Startup/shutdown.** `snd_init_default()` loads each event from the first
+   matching pack in this order: custom, modeled, Kenney, placeholder.
+   The modeled pack contains three takes each for bow release, player hit,
+   critical hit, incoming hit, and gold. Call `snd_shutdown()` on exit.
 3. **Hooks.** Each is one line, wrapped in `#ifdef ROGUE_WIN_SCREEN` like the
    existing `rogue_show_combat()` calls in `fight.c`. Function names are given
    rather than line numbers, since the code is moving:

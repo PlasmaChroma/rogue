@@ -25,7 +25,8 @@ add_executable(gen_placeholders sound/tools/gen_placeholders.c sound/modal.c)
 target_compile_definitions(gen_placeholders PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_custom_command(TARGET rogue POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:rogue>/sounds/placeholder
-    COMMAND gen_placeholders $<TARGET_FILE_DIR:rogue>/sounds/placeholder
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:rogue>/sounds/modeled
+    COMMAND gen_placeholders $<TARGET_FILE_DIR:rogue>/sounds/placeholder $<TARGET_FILE_DIR:rogue>/sounds/modeled
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/sound/assets/kenney
             $<TARGET_FILE_DIR:rogue>/sounds/kenney
     COMMENT "Copying sounds beside rogue.exe")

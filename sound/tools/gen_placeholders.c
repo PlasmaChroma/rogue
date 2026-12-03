@@ -338,6 +338,7 @@ typedef struct {
     float noise_ms;     /* >0: also excite with a noise burst this long */
     float at_ms;
     float noise_cutoff; /* Hz; zero selects the usual 3 kHz */
+    float contact;      /* amount of the unpitched contact sound in the mix */
 } strike;
 
 #define MAX_STRIKES 8
@@ -428,7 +429,7 @@ add_strike(double *buf, long n, const strike *s)
             lp += a * (white() - lp);
             x += lp * sin(PI * w) * 0.08;
         }
-        buf[i] += modal_tick(&m, (float)x) * s->amp;
+        buf[i] += (modal_tick(&m, (float)x) + s->contact * x) * s->amp;
     }
 }
 
@@ -459,6 +460,52 @@ make_modal(const char *dir, const modal_sfx *fx)
     ok = write_wav(dir, fx->file, buf, NULL, n, 0.7);
     free(buf);
     return ok;
+}
+
+/* Generate related performances of each gesture. The contact transient gives
+ * the strike definition even when the resonant body is deliberately muffled. */
+static int
+make_modeled_pack(const char *dir)
+{
+    static const modal_sfx gestures[] = {
+        { "shoot", .28, {
+            { MODAL_STRING, 183, .15f, 1.2f, .30f, .48f, .01f, 1, 2400, 8, 0, 3300, .32f },
+            { MODAL_BAR, 292, .08f, 1.5f, .22f, .30f, 0, .32f, 900, 0, 4 } } },
+        { "player_hit", .23, {
+            { MODAL_BAR, 485, .083f, 1.3f, .23f, .55f, 0, .48f, 4300, 9, 0, 4200, .30f },
+            { MODAL_MEMBRANE, 136, .15f, 1.2f, .16f, .29f, 0, 1, 850, 13, 3 } } },
+        { "player_crit", .33, {
+            { MODAL_PLATE, 645, .19f, .85f, .19f, .65f, 0, .74f, 5300, 6, 0, 4800, .36f },
+            { MODAL_MEMBRANE, 116, .19f, 1.3f, .21f, .38f, 0, 1, 1200, 18, 5 } } },
+        { "monster_hit", .31, {
+            { MODAL_MEMBRANE, 95, .20f, 1.4f, .18f, .38f, 0, 1, 1250, 20, 0, 1400, .26f },
+            { MODAL_BAR, 222, .07f, 1.5f, .34f, .24f, 0, .45f, 1200, 7, 8 } } },
+        { "gold", .36, {
+            { MODAL_PLATE, 1560, .20f, .65f, .18f, .58f, 0, 1, 5800, 0, 0 },
+            { MODAL_PLATE, 1890, .19f, .75f, .26f, .52f, 0, .59f, 4900, 0, 38 } } }
+    };
+    for (size_t g = 0; g < sizeof gestures / sizeof gestures[0]; ++g) {
+        for (int v = 0; v < 3; ++v) {
+            modal_sfx fx = gestures[g];
+            char name[64];
+            if (v) {
+                snprintf(name, sizeof name, "%s_%d", fx.file, v);
+                fx.file = name;
+            }
+            for (int k = 0; k < MAX_STRIKES && fx.s[k].amp > 0; ++k) {
+                strike *s = &fx.s[k];
+                s->pos += .037f * v;
+                s->hard *= 1.f - .09f * v;
+                s->freq *= 1.f + (k ? .028f : -.024f) * v;
+                s->at_ms *= 1.f + .13f * v;
+            }
+            if (!make_modal(dir, &fx)) {
+                fprintf(stderr, "failed: %s\n", fx.file);
+                return 0;
+            }
+        }
+    }
+    return 1;
 }
 
 /* bowed glass: noise rubbed slowly around a glass, the pitch sagging */
@@ -576,8 +623,8 @@ main(int argc, char **argv)
     int ok = 0, mok = 0, amb;
     const int amb_expected = 4 + 6 * AMB_VARIANTS;
 
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s <output-dir>\n", argv[0]);
+    if (argc != 2 && argc != 3) {
+        fprintf(stderr, "usage: %s <placeholder-dir> [modeled-dir]\n", argv[0]);
         return 2;
     }
     for (i = 0; i < sizeof table / sizeof table[0]; i++) {
@@ -593,6 +640,8 @@ main(int argc, char **argv)
             fprintf(stderr, "failed: %s\n", modal_table[i].file);
     }
     amb = make_ambience(argv[1]);
+    if (argc == 3 && !make_modeled_pack(argv[2]))
+        return 1;
     printf("wrote %d effect, %d modal and %d ambience placeholder sounds to %s\n",
            ok, mok, amb, argv[1]);
     return ok == (int)(sizeof table / sizeof table[0]) &&
