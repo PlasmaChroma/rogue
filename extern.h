@@ -142,6 +142,8 @@ void	nohaste();
 void	playit();
 void    playltchars(void);
 void	print_disc(char);
+void	load_opts_file(void);
+void	save_opts_file(void);
 void    quit(int);
 void    resetltchars(void);
 void	rollwand();

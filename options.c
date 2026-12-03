@@ -180,9 +180,55 @@ option()
 #ifdef ROGUE_SOUND
     snd_save_settings(sound_settings_file());
 #endif
+    save_opts_file();
     clearok(curscr, TRUE);
     touchwin(stdscr);
     after = FALSE;
+}
+
+/*
+ * Options kept between games, in "rogue-options.ini" beside the save
+ * file: for now only the x key's macro.  ROGUEOPTS is read after this
+ * file, so it still wins.
+ */
+static char *
+opts_file()
+{
+    static char path[MAXSTR];
+
+    strncpy(path, home, MAXSTR - 20);
+    path[MAXSTR - 20] = '\0';
+    strcat(path, "rogue-options.ini");
+    return path;
+}
+
+void
+load_opts_file()
+{
+    FILE *fp;
+    char line[MAXSTR], *end;
+
+    if ((fp = fopen(opts_file(), "r")) == NULL)
+	return;
+    while (fgets(line, sizeof line, fp) != NULL)
+    {
+	for (end = line + strlen(line); end > line && (end[-1] == '\n' || end[-1] == '\r'); )
+	    *--end = '\0';
+	if (strncmp(line, "macro=", 6) == 0)
+	    strucpy(macro, line + 6, (int) strlen(line + 6));
+    }
+    fclose(fp);
+}
+
+void
+save_opts_file()
+{
+    FILE *fp;
+
+    if ((fp = fopen(opts_file(), "w")) == NULL)
+	return;
+    fprintf(fp, "# Rogue options kept between games\nmacro=%s\n", macro);
+    fclose(fp);
 }
 
 /*

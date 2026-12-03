@@ -52,6 +52,7 @@ main(int argc, char **argv, char **envp)
     strcpy(file_name, home);
     strcat(file_name, "rogue.save");
 
+    load_opts_file();		/* saved options; ROGUEOPTS wins */
     if ((env = getenv("ROGUEOPTS")) != NULL)
 	parse_opts(env);
     if (env == NULL || whoami[0] == '\0')
