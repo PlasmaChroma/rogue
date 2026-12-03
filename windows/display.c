@@ -85,6 +85,7 @@ static const char history_title[] =
 static const COLORREF background = RGB(18, 24, 25);
 static const COLORREF foreground = RGB(212, 227, 210);
 static const COLORREF highlight = RGB(237, 188, 104);
+static const COLORREF swap_highlight = RGB(242, 230, 174);
 static const COLORREF enemy_color = RGB(232, 151, 149);
 
 static void append_history(const char *message, size_t remaining)
@@ -627,16 +628,28 @@ static void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *fon
             snprintf(details, sizeof(details), "%c) %s", item->slot, item->name) :
             snprintf(details, sizeof(details), "%c) %s: %s", item->slot,
                      equipped[item->equipped], item->name);
+        RECT name = line;
+        RECT badge = line;
+        SIZE badge_size;
+        int show_tab = item->slot == status.swap_weapon &&
+            GetTextExtentPoint32A(dc, "[Tab]", 5, &badge_size);
+        if (show_tab) {
+            badge.left = badge.right - badge_size.cx;
+            name.right = badge.left - grid.width;
+        }
         int text_columns = font->tmAveCharWidth > 0 ?
-            (line.right - line.left) / font->tmAveCharWidth : sidebar_columns - 3;
+            (name.right - name.left) / font->tmAveCharWidth : sidebar_columns - 3;
         if (text_columns >= 3 && length > text_columns)
             memcpy(details + text_columns - 3, "...", 4);
         if (i == confirm_item || (i == hovered && item->action != ITEM_NO_ACTION)) {
             SetBkColor(dc, RGB(46, 56, 51));
             ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &line, NULL, 0, NULL);
         }
-        sidebar_text(dc, line, baseline,
-                     item->equipped == PACK_ITEM ? foreground : highlight, details);
+        COLORREF color = show_tab ? swap_highlight :
+            item->equipped == PACK_ITEM ? foreground : highlight;
+        sidebar_text(dc, name, baseline, color, details);
+        if (show_tab)
+            sidebar_text(dc, badge, baseline, swap_highlight, "[Tab]");
     }
     if (status.enemies.kinds || status.floor_items.kinds) {
         int position = status.item_count;
@@ -1115,6 +1128,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             InvalidateRect(hwnd, NULL, FALSE);
             if (key == 'n' || key == 'N' || key == 27)
                 return 0;
+        }
+        if (key == '\t' && command_input && is_map_visible()) {
+            if (status.swap_weapon && !(data & (1L << 30))) {
+                clicked_item = status.swap_weapon;
+                pending_key = 'w';
+            }
+            return 0;
         }
         if (key == '`') {
             if (!console_prompt_active && !(data & (1L << 30))) {

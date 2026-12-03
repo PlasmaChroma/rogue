@@ -222,6 +222,9 @@ leave_pack(THING *obj, bool newobj, bool all)
     else
     {
 	last_pick = NULL;
+#ifdef ROGUE_WIN_SCREEN
+	forget_weapon_swap(obj->o_packch);
+#endif
 	pack_used[obj->o_packch - 'a'] = FALSE;
 	detach(pack, obj);
     }

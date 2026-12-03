@@ -697,6 +697,11 @@ void	waste_time();
 void	wear();
 void	whatis(bool insist, int type);
 void	wield();
+#ifdef ROGUE_WIN_SCREEN
+char	weapon_swap_slot(void);
+void	set_weapon_swap_slot(char slot);
+void	forget_weapon_swap(char slot);
+#endif
 
 bool	chase(THING *tp, coord *ee);
 bool	diag_ok(coord *sp, coord *ep);

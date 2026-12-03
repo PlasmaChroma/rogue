@@ -204,6 +204,8 @@ written to `build\Release\rogue.exe` by default.
 The game opens a single resizable window with an 80×24 grid. Move with the
 arrow keys, numpad, or Rogue's letter commands. The numpad supports
 diagonals and uses `5` to wait. Hold Shift with a direction to run.
+Press Tab to swap back to your previous weapon. The inventory marks the
+weapon you can switch to with `[Tab]`.
 Press `?` for help. Press the
 backtick key to open the current session's message history. System messages
 are marked `[SYSTEM]`. Use Up/Down or
@@ -224,8 +226,9 @@ what clicking it does. Consuming items, using ammunition or charges, and
 removing gear require confirmation.
 Hover over a dungeon tile for its description and click action. A click
 takes one step along a route through the displayed map or attacks an
-adjacent monster. A lined-up monster can be shot if you're wielding a
-bow and have arrows, or zapped again if your last action used a wand.
+adjacent monster. With a bow and arrows, you can shoot a lined-up monster
+even at close range. Click a lined-up monster to zap again if your last
+action used a wand.
 When asked for a direction, click along one of the eight straight lines.
 Combat labels rise above monsters and drift down below the player. Hits
 on monsters are white, excellent hits are yellow, and hits the player takes

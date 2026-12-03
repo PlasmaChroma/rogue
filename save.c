@@ -30,6 +30,9 @@ typedef struct stat STAT;
 extern char version[], encstr[];
 
 static STAT sbuf;
+#ifdef ROGUE_WIN_SCREEN
+static const char swap_save_tag[] = "TAB1";
+#endif
 
 static bool
 write_save(FILE *savef)
@@ -38,9 +41,22 @@ write_save(FILE *savef)
     size_t version_size = strlen(version) + 1;
     snprintf(dimensions, sizeof(dimensions), "%d x %d\n", LINES, COLS);
 
-    return encwrite(version, version_size, savef) == version_size &&
-	   encwrite(dimensions, sizeof(dimensions), savef) == sizeof(dimensions) &&
-	   rs_save_file(savef) == 0;
+    if (encwrite(version, version_size, savef) != version_size ||
+	encwrite(dimensions, sizeof(dimensions), savef) != sizeof(dimensions) ||
+	rs_save_file(savef) != 0)
+	return FALSE;
+#ifdef ROGUE_WIN_SCREEN
+    char slot = weapon_swap_slot();
+    if (slot != '\0')
+    {
+	/* Older builds read the original state and ignore this trailer. */
+	char trailer[sizeof(swap_save_tag)];
+	memcpy(trailer, swap_save_tag, sizeof(trailer) - 1);
+	trailer[sizeof(trailer) - 1] = slot;
+	return encwrite(trailer, sizeof(trailer), savef) == sizeof(trailer);
+    }
+#endif
+    return TRUE;
 }
 
 #ifdef ROGUE_WIN_SCREEN
@@ -311,6 +327,12 @@ restore(char *file, char **envp)
 
     if (rs_restore_file(inf) != 0)
 	goto incomplete;
+#ifdef ROGUE_WIN_SCREEN
+    char trailer[sizeof(swap_save_tag)];
+    if (encread(trailer, sizeof(trailer), inf) == sizeof(trailer) &&
+	memcmp(trailer, swap_save_tag, sizeof(trailer) - 1) == 0)
+	set_weapon_swap_slot(trailer[sizeof(trailer) - 1]);
+#endif
     if (pstats.s_hpt <= 0)
     {
 	rogue_printf("\n\"He's dead, Jim\"\n");

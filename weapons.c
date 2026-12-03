@@ -22,6 +22,33 @@
 
 int group = 2;
 
+#ifdef ROGUE_WIN_SCREEN
+static char swap_slot;
+
+char
+weapon_swap_slot(void)
+{
+    if (swap_slot != '\0')
+	for (THING *item = pack; item != NULL; item = next(item))
+	    if (item->o_packch == swap_slot && item->o_type == WEAPON && item != cur_weapon)
+		return swap_slot;
+    return '\0';
+}
+
+void
+set_weapon_swap_slot(char slot)
+{
+    swap_slot = slot;
+}
+
+void
+forget_weapon_swap(char slot)
+{
+    if (swap_slot == slot)
+	swap_slot = '\0';
+}
+#endif
+
 static struct init_weaps {
     char *iw_dam;	/* Damage when wielded */
     char *iw_hrl;	/* Damage when thrown */
@@ -279,6 +306,9 @@ bad:
 
     sp = inv_name(obj, TRUE);
     cur_weapon = obj;
+#ifdef ROGUE_WIN_SCREEN
+    set_weapon_swap_slot(oweapon != NULL && oweapon->o_type == WEAPON ? oweapon->o_packch : '\0');
+#endif
     SOUND(SND_EQUIP);
     if (!terse)
 	addmsg("you are now ");

@@ -132,7 +132,7 @@ struct display_map_action screen_map_action(int row, int col)
                     if (item->o_type == STICK && item->o_packch == recent_zap)
                         return (struct display_map_action){'z', direction, recent_zap, "Repeat zap"};
             }
-            if (!adjacent && cur_weapon != NULL && cur_weapon->o_type == WEAPON &&
+            if (cur_weapon != NULL && cur_weapon->o_type == WEAPON &&
                 cur_weapon->o_which == BOW) {
                 for (THING *item = pack; item != NULL; item = next(item))
                     if (item->o_type == WEAPON && (item->o_flags & ISMISL) &&
@@ -375,7 +375,8 @@ int wrefresh(WINDOW *win)
             .level = pstats.s_lvl,
             .xp = pstats.s_exp,
             .xp_floor = xp_index > 0 ? e_levels[xp_index - 1] : 0,
-            .xp_next = e_levels[xp_index]
+            .xp_next = e_levels[xp_index],
+            .swap_weapon = weapon_swap_slot()
         };
         snapshot_inventory(&status);
         snapshot_sightings(&status);

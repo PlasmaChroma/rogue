@@ -27,6 +27,7 @@ struct display_status {
     unsigned int strength, max_strength;
     int hp, hp_limit;
     int level, xp, xp_floor, xp_next;
+    char swap_weapon;
     int item_count;
     struct display_item items[display_pack_capacity];
     struct display_sightings enemies, floor_items;
