@@ -299,7 +299,8 @@ the two hands sit slightly apart in the stereo field, the velocity and the
 pitch drift a little, and a slap sometimes gets a flam. On the bar before
 a chord change, half the time a fill replaces the last beat (`tTSS` near
 the surface, none in the depths). It sends little to the music's reverb,
-so it stays dry and close. Its hits peak at about 40% of the music's peaks,
+so it stays dry and close. Its hits peak about as high as the rest of the
+music's,
 and it costs about 0.3% of one core.
 
 The **Music depth** option holds one of these moods on every level instead

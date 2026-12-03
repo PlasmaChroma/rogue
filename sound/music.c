@@ -422,7 +422,7 @@ enum { STROKE_BASS, STROKE_TONE, STROKE_SLAP, STROKE_GHOST };
 
 #define DRUMS      6
 #define DRUM_MODES 6                    /* + the body = 7 partials */
-#define DRUM_GAIN  0.55f
+#define DRUM_GAIN  1.10f
 #define DRUM_WET   0.30f
 #define DRUM_SWING 0.12f                /* late off-beats, of a sixteenth */
 #define SINE_N     2048
