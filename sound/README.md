@@ -311,7 +311,7 @@ sometimes with the 7th added. They play on a dark, gritty pad: each note is
 two detuned band-limited saws, driven into a soft saturation, through a
 resonant lowpass that breathes on a slow LFO. Some chords are **strummed**
 (45% near the surface, down to 30% in the depths): the notes roll in up or
-down, 60–140 ms apart, each quick to speak. The rest swell in, but every
+down, 180–350 ms apart, each quick to speak. The rest swell in, but every
 note on a swell of its own length, so they never move as one block.
 
 Under the chords a **pedal drone** holds the mood's root and its fifth, low,

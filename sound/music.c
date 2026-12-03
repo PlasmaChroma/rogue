@@ -1019,7 +1019,7 @@ new_chord(const mood_info *mi, int force_tonic)
      * a swell of its own length, so they never move as one block.
      */
     if (frand() < strum_prob[mi - moods]) {
-        float gap = 0.06f + 0.08f * frand();    /* s between strings */
+        float gap = 0.18f + 0.17f * frand();    /* s between strings */
         int down = xrand() & 1;
         for (k = 0; k < notes; k++)
             pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, PAD_CHORD,
