@@ -225,8 +225,11 @@ make_bed(const char *dir, const char *name, double cutoff, double noise_vol,
     }
     for (i = 0; i < n + xf; i++) {
         double t = (double)i / RATE;
-        /* slow swell in the noise so it breathes */
-        double swell = 0.7 + 0.3 * sin(2 * PI * t / 20 * 3) * sin(2 * PI * t / 20 * 2);
+        /*
+         * A slow, shallow swell so the wind breathes without whooshing:
+         * about 2 dB over the whole 20 s loop (whole cycles, so it loops).
+         */
+        double swell = 0.88 + 0.07 * sin(2 * PI * t / 20) + 0.05 * sin(2 * PI * t / 10 + 1);
         double drone;
         fl += a * (white() - fl); fl2 += a * (fl - fl2);
         fr += a * (white() - fr); fr2 += a * (fr - fr2);

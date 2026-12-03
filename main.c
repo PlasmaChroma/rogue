@@ -116,6 +116,7 @@ main(int argc, char **argv, char **envp)
     snd_load_settings(sound_settings_file());	/* saved volumes */
     snd_init_default();			/* silent no-op if no device/files */
     atexit(snd_shutdown);
+    snd_title_music();			/* until the first level's music */
 #endif
 #ifdef ROGUE_WIN_SCREEN
     if (!choose_game_mode(home, file_name, MAXSTR))

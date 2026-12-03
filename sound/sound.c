@@ -57,8 +57,8 @@ typedef struct {
 
 static const amb_tier tiers[AMB_TIERS] = {
     {  7, 20, { 10, 1, 0, 1, 3, 0 }, 150, 30, 15 },   /* shallow: 1-6   */
-    {  8, 22, {  7, 2, 2, 2, 3, 0 }, 170, 45, 15 },   /* deep:    7-13  */
-    {  9, 25, {  4, 2, 5, 3, 2, 2 }, 190, 55, 20 },   /* abyss:   14-20 */
+    {  8, 22, {  7, 1, 2, 2, 3, 0 }, 170, 45, 15 },   /* deep:    7-13  */
+    {  9, 25, {  4, 1, 5, 3, 2, 2 }, 190, 55, 20 },   /* abyss:   14-20 */
     { 10, 28, {  3, 1, 5, 2, 1, 5 }, 200, 65, 25 },   /* depths:  21+   */
 };
 
@@ -543,13 +543,66 @@ amb_tick_locked(int frames)
     }
 }
 
+/*
+ * The beds come and go rather than play all the time: the wind fades in
+ * over about BED_RISE_S, holds for a while, fades out over BED_FALL_S and
+ * is gone for a while, then comes back.  One envelope over both slots, so
+ * a tier crossfade inside it still works.  A new game starts it rising.
+ */
+#define BED_RISE_S          8
+#define BED_FALL_S          10
+#define BED_ON_S_MIN        20
+#define BED_ON_S_MAX        45
+#define BED_OFF_S_MIN       15
+#define BED_OFF_S_MAX       40
+enum { BED_OFF, BED_RISING, BED_ON, BED_FALLING };
+static int           bed_phase = BED_RISING;
+static long          bed_left = (long)SND_RATE * BED_RISE_S;    /* frames left in the phase */
+
+/* audio thread, lock held: the envelope now, 0..1 (raised cosine fades) */
+static float
+bed_env(void)
+{
+    float t;
+
+    switch (bed_phase) {
+    case BED_OFF:     return 0;
+    case BED_ON:      return 1;
+    case BED_RISING:  t = 1 - (float)bed_left / ((float)SND_RATE * BED_RISE_S); break;
+    default:          t = (float)bed_left / ((float)SND_RATE * BED_FALL_S);    break;
+    }
+    return 0.5f - 0.5f * cosf(3.14159265f * t);
+}
+
+/* audio thread, lock held: move the envelope on by `frames` */
+static void
+bed_env_advance(long frames)
+{
+    while (frames > 0) {
+        long n = frames < bed_left ? frames : bed_left;
+        bed_left -= n;
+        frames -= n;
+        if (bed_left > 0)
+            break;
+        bed_phase = (bed_phase + 1) % 4;
+        bed_left = (long)SND_RATE * (bed_phase == BED_RISING  ? BED_RISE_S :
+                                     bed_phase == BED_FALLING ? BED_FALL_S :
+                                     bed_phase == BED_ON ? amb_range(BED_ON_S_MIN, BED_ON_S_MAX) :
+                                     amb_range(BED_OFF_S_MIN, BED_OFF_S_MAX));
+    }
+}
+
 /* audio thread, lock held: the ambience bus's source -- the looping
-   beds, crossfading between tiers */
+   beds, crossfading between tiers, coming and going */
 static void
 beds_source(float *dry, float *send, int frames)
 {
     int b, i;
+    float env0 = bed_env(), env1, denv;
 
+    bed_env_advance(frames);
+    env1 = bed_env();
+    denv = frames > 0 ? (env1 - env0) / frames : 0;
     for (b = 0; b < 2; b++) {
         bed *bd = &bedslot[b];
         if (bd->smp == NULL)
@@ -558,7 +611,7 @@ beds_source(float *dry, float *send, int frames)
             const short *s = bd->smp->data + bd->pos * 2;
             /* squared fade: gentler start, equal-ish power crossfade */
             float g = (float)bd->gain / FADE_FRAMES;
-            g = g * g * (1.0f / 32768.0f);
+            g = g * g * (env0 + denv * i) * (1.0f / 32768.0f);
             dry[i*2]   += s[0] * g;
             dry[i*2+1] += s[1] * g;
             send[i*2]   += s[0] * g * BED_SEND;
@@ -666,6 +719,8 @@ load_all(const char *dir)
         nkinds[k] = load_set_dirs(dirs, ndirs, kind_names[k], kinds[k]);
     memset(bedslot, 0, sizeof bedslot);
     amb_tier_now = -1;
+    bed_phase = BED_RISING;
+    bed_left = (long)SND_RATE * BED_RISE_S;
     fight_on = 0;
     fight_last = fight_turn - 1000;
     combat_next = 0;
@@ -1140,6 +1195,17 @@ snd_threat(int monsters_in_sight)
         music_set_fight(0);
         unlock();
     }
+}
+
+void
+snd_title_music(void)
+{
+    if (!running)
+        return;
+    lock();
+    if (amb_tier_now < 0)               /* not once a game is under way */
+        music_set_mood(MUSIC_TITLE);
+    unlock();
 }
 
 void

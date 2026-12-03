@@ -253,7 +253,12 @@ filtered away, and the game adds the cave's echoes.
 
 **Wind** is kept low: gusts are rare in every tier, and the beds' noise (the
 air moving) is 5 dB under what it was, with the deeper beds' drones as they
-were.
+were. That noise swells only gently, about 2 dB over the 20 s loop; it used
+to rise and fall by about 7 dB every few seconds, which read as a constant
+whoosh. And the bed isn't always on: it fades in over 8 s, holds for 20-45 s,
+fades out over 10 s and is gone for 15-40 s, so stretches of plain silence
+(drips and pebbles aside) come between the wind. A new game starts it fading
+in; a tier crossfade carries on inside the envelope.
 
 ## Physically modelled sounds
 
@@ -414,6 +419,17 @@ least, so one blow can't flicker it; the shaker and the pad cool over about
 
 Measured offline over 40 s each, it is 1.5 to 2 dB louder than the calm music
 (peaks under 23k of 32k), and costs about 0.9% more of a core.
+
+### Title music
+
+The startup screen (Classic / Campaign) has a fifth mood of its own,
+`MUSIC_TITLE`, started by `snd_title_music()` right after the sound starts.
+It is A aeolian at 64 bpm and nearly all percussion: a soft hand-drum bar
+(`b.....t.....g.t.`), a shaker that keeps going at 70% of its level without
+a fight, a marimba phrase of two or three notes now and then, and a
+felt-struck bowl as each chord goes by. It has no pads, bass or singing bowl.
+The first level's `snd_ambience` takes over at the next bar line. Its peaks
+sit about 6 dB under the shallow music, and it costs about 0.9% of a core.
 
 ### Singing bowls
 

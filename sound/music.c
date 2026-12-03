@@ -23,6 +23,9 @@
  *   deep     A aeolian,  62 bpm, soft bars
  *   abyss    E phrygian, 52 bpm, crystal bowls, long chords
  *   depths   C locrian,  44 bpm, metal bowls, sparse and low
+ * and one more for the title screen, before a game starts:
+ *   title    A aeolian,  64 bpm, a soft hand drum and shaker, the odd
+ *            marimba note, a felt-struck bowl on each chord; no pads
  */
 #include <math.h>
 #include <stdlib.h>
@@ -36,6 +39,7 @@
 #define RATE   ((float)SND_RATE)
 #define PI_F   3.14159265f
 #define STEPS_PER_BAR 8                 /* eighth notes in 4/4 */
+#define MOODS  5                        /* the four depths and the title */
 
 /* ------------------------------------------------------------------ */
 /* Instrument interface                                                */
@@ -117,6 +121,7 @@ typedef struct {
      */
     const char *fight_drums, *fight_fill, *shaker;
     float       shaker_level;
+    float       shaker_rest;    /* the shaker out of a fight, 0..1 of its level */
 } mood_info;
 
 /*
@@ -125,7 +130,7 @@ typedef struct {
  * melody stays on marimba and bars; in the abyss crystal bowls carry it,
  * and in the depths metal ones.
  */
-static const mood_info moods[4] = {
+static const mood_info moods[MOODS] = {
     { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
       MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
       { 0, 3, 4, 6, 2 }, 5, 2, 0.35f, BOWL(VBOWL_METAL, VMALLET_WOOD), VBOWL_METAL,
@@ -146,6 +151,16 @@ static const mood_info moods[4] = {
       { 0, 1, 4 },       3, 4, 0.35f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
       450, 0.14f, 0.22f, 0.90f,  "Bb......B.......", NULL,      98, 0.60f,
       "Bb..S.t.Bb.tS.T.", "ttTS", "..X.x.X...X.x.X.", 0.25f },
+    /*
+     * The title: no pads, bass or singing bowl, just a soft drum and a
+     * shaker ticking along, a marimba note now and then, and a bowl struck
+     * with felt as each chord goes by unheard.
+     */
+    { 45, aeolian,  64, 0.06f, &struck_inst, &pad_inst, &bowl_inst, NULL,
+      MODAL_MARIMBA, 1000, 1.8f, 0.8f, 0.35f, 0.48f,
+      { 0, 5, 3, 6 },    4, 4, 0.15f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
+      900, 0.00f, 0.00f, 0.86f,  "b.....t.....g.t.", "..tt", 165, 0.60f,
+      NULL, NULL, "x.x.X.x.x.x.X.x.", 0.26f, 0.70f },
 };
 
 /* ------------------------------------------------------------------ */
@@ -1109,7 +1124,7 @@ static const int var_pool[] = { V_INVERT, V_RETRO, V_AUG, V_THIN, V_ORN, V_UP, V
 enum { P_FREE = -1, P_INTERLUDE = -2 };
 #define FORM_MAX 6
 
-static motif  bank[4][BANK];
+static motif  bank[MOODS][BANK];
 static int    form[FORM_MAX], form_var[FORM_MAX], form_n, form_pos;
 static motif  phrase;                   /* the phrase being played */
 static int    phrase_on, phrase_kind, phrase_step, phrase_anchor, phrase_var;
@@ -1121,8 +1136,8 @@ typedef struct { int steps, deg; float amp; } echo_note;
 static echo_note echoes[8];
 
 /* chance of adding the 7th to a chord, per mood */
-static const float seventh_prob[4] = { 0.25f, 0.35f, 0.25f, 0.10f };
-static const float strum_prob[4]   = { 0.45f, 0.40f, 0.35f, 0.30f };
+static const float seventh_prob[MOODS] = { 0.25f, 0.35f, 0.25f, 0.10f, 0.20f };
+static const float strum_prob[MOODS]   = { 0.45f, 0.40f, 0.35f, 0.30f, 0.00f };
 #define DRONE_PEDAL 0.9f            /* the pedal's level, of the pad's */
 
 /* ------------------------------------------------------------------ */
@@ -1168,9 +1183,9 @@ static unsigned long prog_path;         /* bit l: which child at level l + 1 */
 
 /* per mood: levels below the trunk it plays; chance, each time it comes
    back to the trunk, of a new path and of the trunk drifting */
-static const int   prog_levels[4] = { 3, 2, 2, 1 };
-static const float prog_repath[4] = { 0.40f, 0.35f, 0.30f, 0.30f };
-static const float prog_drift[4]  = { 0.40f, 0.30f, 0.20f, 0.15f };
+static const int   prog_levels[MOODS] = { 3, 2, 2, 1, 2 };
+static const float prog_repath[MOODS] = { 0.40f, 0.35f, 0.30f, 0.30f, 0.30f };
+static const float prog_drift[MOODS]  = { 0.40f, 0.30f, 0.20f, 0.15f, 0.30f };
 
 /* the tree's own dice, so a node grows the same way again after a drift */
 static unsigned long
@@ -1372,6 +1387,8 @@ new_chord(const mood_info *mi, int fresh)
     deg = prog_next(mi);
     chord_deg = deg;
     mi->harmony->release();
+    if (mi->pad_level <= 0 && mi->bass_level <= 0)
+        goto bowls;                     /* the title: no pads */
     notes = frand() < seventh_prob[mi - moods] ? 4 : 3;
     level = notes == 4 ? mi->pad_level * 0.8f : mi->pad_level;
     /*
@@ -1395,6 +1412,7 @@ new_chord(const mood_info *mi, int fresh)
     pad_note(mi, midi_hz(mi->root), mi->pad_level * DRONE_PEDAL, PAD_DRONE, 0, 3.0f);
     pad_note(mi, midi_hz(mi->root) * 1.4983f, mi->pad_level * DRONE_PEDAL * 0.6f,
              PAD_DRONE, 0, 3.0f);
+bowls:
     if (mi->drone != NULL) {            /* a bowl sings the root */
         music_note n;
         memset(&n, 0, sizeof n);
@@ -1775,9 +1793,10 @@ static void
 shaker_step(const mood_info *mi)
 {
     float sixteenth = step_frames * 0.5f / RATE;
+    float level = heat > mi->shaker_rest ? heat : mi->shaker_rest;
     int half;
 
-    if (mi->shaker == NULL || heat < 0.02f)
+    if (mi->shaker == NULL || level < 0.02f)
         return;
     for (half = 0; half < 2; half++) {
         int pos = step * 2 + half;
@@ -1786,7 +1805,7 @@ shaker_step(const mood_info *mi)
         if (c == '.')
             continue;
         memset(&n, 0, sizeof n);
-        n.amp = mi->shaker_level * heat * (c == 'X' ? 1.0f : 0.5f) * (0.85f + 0.3f * frand());
+        n.amp = mi->shaker_level * level * (c == 'X' ? 1.0f : 0.5f) * (0.85f + 0.3f * frand());
         n.freq = 6500 * (0.92f + 0.16f * frand());
         n.hard = c == 'X' ? 0.009f : 0.005f;            /* swell, s */
         n.decay = c == 'X' ? 0.11f : 0.06f;
@@ -1877,7 +1896,7 @@ music_reset(unsigned long seed)
     step_frames = (long)(RATE / 2);
     {
         int m, k;
-        for (m = 0; m < 4; m++)         /* each depth's themes for this game */
+        for (m = 0; m < MOODS; m++)     /* each mood's themes for this game */
             for (k = 0; k < BANK; k++)
                 gen_motif(&moods[m], &bank[m][k]);
     }
@@ -1914,7 +1933,7 @@ music_free(void)
 void
 music_set_mood(int m)
 {
-    pending = m < -1 ? -1 : m > 3 ? 3 : m;
+    pending = m < -1 ? -1 : m >= MOODS ? MOODS - 1 : m;
 }
 
 void

@@ -161,6 +161,12 @@ const char *snd_music_depth_name(int depth);
 void        snd_threat(int monsters_in_sight);
 
 /*
+ * Title music: light percussion for the screen before a game starts.
+ * The first snd_ambience(depth) takes over from it.
+ */
+void        snd_title_music(void);
+
+/*
  * Volume settings as a tiny text file ("volume=80", "ambience=60",
  * "music=40", "musicdepth=auto").
  * Load is fine before snd_init; a missing file keeps the defaults.

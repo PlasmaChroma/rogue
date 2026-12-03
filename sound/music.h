@@ -13,7 +13,9 @@
 void music_reset(unsigned long seed);
 /* outside the audio thread, once it has stopped: frees the bowls */
 void music_free(void);
-/* mood from dungeon depth: 0..3 = shallow/deep/abyss/depths, -1 = stop */
+/* mood from dungeon depth: 0..3 = shallow/deep/abyss/depths, -1 = stop;
+   MUSIC_TITLE for the title screen */
+#define MUSIC_TITLE 4
 void music_set_mood(int mood);
 /*
  * 1 while there's a fight: the music steps up (harder drums, a shaker,
