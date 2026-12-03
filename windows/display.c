@@ -16,13 +16,13 @@ static const COLORREF background = RGB(18, 24, 25);
 static const COLORREF foreground = RGB(212, 227, 210);
 static const COLORREF highlight = RGB(237, 188, 104);
 
-static void draw_cell(HDC dc, RECT bounds, chtype cell)
+static void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell)
 {
     WCHAR glyph = (WCHAR)(cell & A_CHARTEXT);
     int standout_cell = (cell & A_STANDOUT) != 0;
     SetTextColor(dc, standout_cell ? background : foreground);
     SetBkColor(dc, standout_cell ? highlight : background);
-    ExtTextOutW(dc, bounds.left, bounds.top, ETO_OPAQUE | ETO_CLIPPED,
+    ExtTextOutW(dc, bounds.left, bounds.top + baseline, ETO_OPAQUE | ETO_CLIPPED,
                 &bounds, &glyph, 1, NULL);
 }
 
@@ -50,18 +50,23 @@ static void paint(HWND hwnd)
     FillRect(dc, &client, brush);
     DeleteObject(brush);
 
-    HFONT font = CreateFontW(-height, width, 0, 0, FW_NORMAL, FALSE, FALSE,
+    // A positive GDI height includes the font's internal leading.
+    HFONT font = CreateFontW(height - 4, width, 0, 0, FW_NORMAL, FALSE, FALSE,
                             FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                             FIXED_PITCH | FF_MODERN, L"Consolas");
     HGDIOBJ old_font = font ? SelectObject(dc, font) : NULL;
+    TEXTMETRICW metrics = {0};
+    GetTextMetricsW(dc, &metrics);
+    int baseline = (height - metrics.tmHeight) / 2 + metrics.tmAscent;
+    UINT old_alignment = SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
     for (int row = 0; row < rows; ++row) {
         for (int col = 0; col < cols; ++col) {
             chtype cell = frame[row * cols + col];
             RECT bounds = { left + col * width, top + row * height,
                             left + (col + 1) * width, top + (row + 1) * height };
             if (cell != ' ')
-                draw_cell(dc, bounds, cell);
+                draw_cell(dc, bounds, baseline, cell);
             if (cursor_visible && cursor_row == row && cursor_col == col) {
                 bounds.top = bounds.bottom - 2;
                 HBRUSH cursor = CreateSolidBrush(highlight);
@@ -70,6 +75,7 @@ static void paint(HWND hwnd)
             }
         }
     }
+    SetTextAlign(dc, old_alignment);
     if (old_font)
         SelectObject(dc, old_font);
     if (font)
@@ -153,7 +159,7 @@ void display_open(int row_count, int col_count, const chtype *cells)
     type.lpszClassName = L"RogueCellDisplay";
     RegisterClassW(&type);
 
-    RECT size = {0, 0, cols * 10, rows * 20};
+    RECT size = {0, 0, cols * 10, rows * 24};
     AdjustWindowRect(&size, WS_OVERLAPPEDWINDOW, FALSE);
     window = CreateWindowW(type.lpszClassName, L"Rogue", WS_OVERLAPPEDWINDOW,
                            CW_USEDEFAULT, CW_USEDEFAULT, size.right - size.left,
