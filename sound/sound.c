@@ -779,8 +779,11 @@ snd_play(snd_event ev)
          * dropping any that would lag too far behind the action.
          */
         start = combat_next != 0 && (long)(combat_next - now) > 0 ? combat_next : now;
-        if (start - now > COMBAT_MAX_DELAY_MS)
-            return;
+        if (start - now > COMBAT_MAX_DELAY_MS) {
+            if (ev != SND_MONSTER_DIE)
+                return;
+            start = now + COMBAT_MAX_DELAY_MS;
+        }
         delay = (long)(start - now) * SND_RATE / 1000;
         combat_next = start + COMBAT_GAP_MS;
     } else if (last_played[ev] != 0 &&

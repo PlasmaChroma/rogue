@@ -405,19 +405,19 @@ get_item(char *purpose, int type)
     {
 	for (;;)
 	{
-	    if (!terse)
-		addmsg("which object do you want to ");
-	    addmsg(purpose);
-	    if (terse)
-		addmsg(" what");
-	    msg("? (* for list): ");
 #ifdef ROGUE_WIN_SCREEN
-	    ch = (char)rogue_take_clicked_item();
-	    if (ch == '\0')
-		ch = readchar();
-#else
-	    ch = readchar();
+            ch = (char)rogue_take_clicked_item();
+            if (!ch)
 #endif
+            {
+                if (!terse)
+                    addmsg("which object do you want to ");
+                addmsg(purpose);
+                if (terse)
+                    addmsg(" what");
+                msg("? (* for list): ");
+                ch = readchar();
+            }
 	    mpos = 0;
 	    /*
 	     * Give the poor player a chance to abort the command

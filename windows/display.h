@@ -12,8 +12,12 @@ enum item_action {
     ITEM_PUT_ON, ITEM_REMOVE_RING, ITEM_THROW, ITEM_ZAP
 };
 
+enum { display_mace_icon = 256, display_bow_icon, display_arrow_icon, display_dagger_icon,
+       display_twosword_icon, display_dart_icon, display_star_icon, display_spear_icon };
+
 struct display_item {
     char slot, glyph;
+    int icon;
     enum display_equipment equipped;
     enum item_action action;
     enum armor_comparison armor_comparison;
@@ -56,6 +60,7 @@ void display_open(int rows, int cols, const chtype *cells,
 void display_present(int row, int col, int show_cursor, int hero_row, int hero_col,
                      const struct display_status *status);
 void display_close(void);
+void display_swing(int dr, int dc, int icon, int glyph);
 int display_key(int timeout_ms);
 void display_flush_keys(void);
 

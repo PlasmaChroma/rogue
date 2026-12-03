@@ -19,7 +19,7 @@ static const WCHAR instance_mutex[] = L"Local\\Rogue.RogueCellDisplay.Instance";
 static int cursor_row, cursor_col, cursor_visible;
 
 static int sidebar_wheel;
-static int direction_input;
+static int direction_input, command_input;
 static char clicked_item, clicked_hand, clicked_direction;
 /* text-screen mouse (see rogue_set_text_mouse in console.h) */
 static int text_mouse, text_row = -1, text_col = -1, text_down, text_wheel, text_wheel_acc;
@@ -293,7 +293,7 @@ static void execute_inventory_click(int index)
 
 static void click_inventory(HWND hwnd, POINT point)
 {
-    if (!view.command_input || !is_map_visible())
+    if (!command_input || !is_map_visible())
         return;
     RECT client;
     GetClientRect(hwnd, &client);
@@ -399,7 +399,7 @@ static int mouse_tile(struct grid_layout grid, POINT point)
 
 static void click_dungeon(HWND hwnd, POINT point)
 {
-    if (!is_map_visible() || (!view.command_input && !direction_input))
+    if (!is_map_visible() || (!command_input && !direction_input))
         return;
     RECT client;
     GetClientRect(hwnd, &client);
@@ -759,7 +759,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             scroll_history(hwnd, direction);
         else if (!console_visible && direction != ERR) {
             view.confirm_item = -1;
-            pending_key = movement_command(direction, view.command_input && shifted_direction(key, data));
+            pending_key = movement_command(direction, command_input && shifted_direction(key, data));
         }
         return 0;
     }
@@ -774,7 +774,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM 
             if (key == 'n' || key == 'N' || key == 27)
                 return 0;
         }
-        if (key == '\t' && view.command_input && is_map_visible()) {
+        if (key == '\t' && command_input && is_map_visible()) {
             if (view.status.swap_weapon && !(data & (1L << 30))) {
                 clicked_item = view.status.swap_weapon;
                 pending_key = 'w';
@@ -828,11 +828,8 @@ void rogue_set_text_input(int enabled)
 
 void rogue_set_command_input(int enabled)
 {
-    view.command_input = enabled;
-    refresh_hover(window);
+    command_input = enabled;
     view.confirm_item = -1;
-    if (window && view.tracking_mouse)
-        InvalidateRect(window, NULL, FALSE);
 }
 
 int rogue_take_clicked_item(void)
@@ -934,6 +931,14 @@ void display_close(void)
 
 int display_key(int timeout_ms)
 {
+    /* Publish the input mode at a prompt. Intermediate turn redraws
+     * keep the previous prompt's hover tint and action hint. */
+    if (view.command_input != command_input) {
+        view.command_input = command_input;
+        refresh_hover(window);
+        if (window && view.tracking_mouse)
+            InvalidateRect(window, NULL, FALSE);
+    }
     DWORD start = GetTickCount();
     while (pending_key == ERR) {
         MSG message;

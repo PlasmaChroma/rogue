@@ -285,6 +285,28 @@ static enum item_action inventory_action(const THING *item, enum display_equipme
     }
 }
 
+static int equipment_icon(int type, int subtype)
+{
+    if (type != WEAPON)
+        return type;
+    switch (subtype) {
+        case BOW: return display_bow_icon;
+        case MACE: return display_mace_icon;
+        case ARROW: return display_arrow_icon;
+        case DAGGER: return display_dagger_icon;
+        case TWOSWORD: return display_twosword_icon;
+        case DART: return display_dart_icon;
+        case SHIRAKEN: return display_star_icon;
+        case SPEAR: return display_spear_icon;
+        default: return type;
+    }
+}
+
+void rogue_show_swing(int dr, int dc, int type, int subtype)
+{
+    display_swing(dr, dc, equipment_icon(type, subtype), type);
+}
+
 static void snapshot_inventory(struct display_status *status)
 {
     int current_armor_class = cur_armor != NULL ? cur_armor->o_arm : pstats.s_arm;
@@ -302,6 +324,7 @@ static void snapshot_inventory(struct display_status *status)
             struct display_item *row = &status->items[status->item_count++];
             row->slot = item->o_packch;
             row->glyph = (char)item->o_type;
+            row->icon = equipment_icon(item->o_type, item->o_which);
             row->equipped = slot;
             row->action = inventory_action(item, slot);
             row->armor_comparison = ARMOR_UNMARKED;

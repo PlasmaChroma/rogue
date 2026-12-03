@@ -41,6 +41,8 @@ struct actor_motion next_motion(const struct actor_motion *old, int row, int col
 void update_actor_motion(const struct display_status *hud, int hero_row, int hero_col);
 void draw_actors(HDC dc, struct grid_layout grid, int baseline);
 void draw_combat(HDC dc, struct grid_layout grid, const TEXTMETRICW *font);
+enum { item_icon_pixels = 32 };
+void draw_item_sprite(HDC dc, int left, int top, int size, int icon, COLORREF color);
 void sidebar_reset(void);
 RECT sidebar_bounds(struct grid_layout grid);
 int sidebar_visible_rows(int cell_height);

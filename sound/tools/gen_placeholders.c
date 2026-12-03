@@ -462,6 +462,20 @@ make_modal(const char *dir, const modal_sfx *fx)
     return ok;
 }
 
+/* Air passing a swinging weapon: a band of noise opens and closes over
+ * the stroke. Incoming swings have a lower register and a longer tail. */
+static double
+shot_swish(long i, long n, int variant, double *state)
+{
+    int incoming = variant >= 3;
+    double phase = (double)i / (n - 1);
+    double envelope = sin(PI * phase);
+    double cutoff = (incoming ? 1800 : 3200) + 2100 * envelope + 180 * (variant % 3);
+    state[0] += lp_coef(cutoff) * (white() - state[0]);
+    state[1] += lp_coef(cutoff * .48) * (state[0] - state[1]);
+    return (state[0] - state[1]) * envelope * envelope;
+}
+
 /* Generate related performances of each gesture. The contact transient gives
  * the strike definition even when the resonant body is deliberately muffled. */
 static int
@@ -480,10 +494,28 @@ make_modeled_pack(const char *dir)
         { "monster_hit", .31, {
             { MODAL_MEMBRANE, 95, .20f, 1.4f, .18f, .38f, 0, 1, 1250, 20, 0, 1400, .26f },
             { MODAL_BAR, 222, .07f, 1.5f, .34f, .24f, 0, .45f, 1200, 7, 8 } } },
+        /* A falling three-note wooden rattle resolves into a low body thud. */
+        { "monster_die", .53, {
+            { MODAL_BAR, 420, .10f, 1.3f, .26f, .52f, 0, .70f, 2200, 4, 0 },
+            { MODAL_BAR, 298, .11f, 1.2f, .29f, .46f, 0, .75f, 1700, 5, 76 },
+            { MODAL_BAR, 189, .17f, 1.2f, .22f, .40f, 0, .88f, 1150, 8, 158 },
+            { MODAL_MEMBRANE, 91, .20f, 1.3f, .18f, .28f, 0, 1, 800, 16, 166 } } },
         { "gold", .36, {
             { MODAL_PLATE, 1560, .20f, .65f, .18f, .58f, 0, 1, 5800, 0, 0 },
             { MODAL_PLATE, 1890, .19f, .75f, .26f, .52f, 0, .59f, 4900, 0, 38 } } }
     };
+    for (int v = 0; v < 6; ++v) {
+        const char *event = v < 3 ? "player_miss" : "monster_miss";
+        char name[32];
+        if (v % 3)
+            snprintf(name, sizeof name, "%s_%d", event, v % 3);
+        else
+            snprintf(name, sizeof name, "%s", event);
+        nseed = 6203 + v;
+        if (!make_shot(dir, name, (v < 3 ? .125 : .18) + .008 * (v % 3),
+                       shot_swish, v, .53))
+            return 0;
+    }
     for (size_t g = 0; g < sizeof gestures / sizeof gestures[0]; ++g) {
         for (int v = 0; v < 3; ++v) {
             modal_sfx fx = gestures[g];

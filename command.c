@@ -455,16 +455,16 @@ over:
 			otherwise:
 			    illcom(ch);
 		    }
+		    else
+#endif
+			illcom(ch);
+	    }
 #ifdef ROGUE_WIN_SCREEN
 	    // A command can fail before reaching its item or hand prompt.
 	    rogue_take_clicked_item();
 	    rogue_take_clicked_hand();
 	    rogue_take_clicked_direction();
 #endif
-		    else
-#endif
-			illcom(ch);
-	    }
 	    /*
 	     * turn off flags if no longer needed
 	     */

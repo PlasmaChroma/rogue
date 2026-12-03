@@ -238,6 +238,8 @@ fight(coord *mp, THING *weap, bool thrown)
 #ifdef ROGUE_WIN_SCREEN
     if (see_monst(tp) || on(player, SEEMONST))
 	target = &tp->t_pos;
+    if (!thrown && target && weap)
+        rogue_show_swing(mp->y - hero.y, mp->x - hero.x, weap->o_type, weap->o_which);
 #endif
     did_hit = FALSE;
     has_hit = (terse && !to_death);

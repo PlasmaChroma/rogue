@@ -4,7 +4,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#include "item_icons.h"
+
 #ifdef ROGUE_SOUND
 #include "sound.h"
 #endif
@@ -30,7 +30,7 @@ static const struct {
     [ITEM_PUT_ON] = {'P', "Put on ring", 0},
     [ITEM_REMOVE_RING] = {'R', "Remove ring", 1},
     [ITEM_THROW] = {'t', "Throw", 1},
-    [ITEM_ZAP] = {'z', "Zap", 1}
+    [ITEM_ZAP] = {'z', "Zap", 0}
 };
 static void draw_meter(HDC dc, RECT bounds, int baseline, double progress,
                        COLORREF color, const WCHAR *label)
@@ -99,49 +99,14 @@ static int sidebar_icon_size(RECT row, int column_width)
     return size;
 }
 
-static void draw_item_icon(HDC dc, RECT row, int column_width, char glyph, COLORREF color)
+static void draw_item_icon(HDC dc, RECT row, int column_width, int icon, COLORREF color)
 {
     int size = sidebar_icon_size(row, column_width);
     if (size <= 0)
         return;
     int left = row.left + (2 * column_width - size) / 2;
     int top = row.top + (row.bottom - row.top - size) / 2;
-    int r = GetRValue(color), g = GetGValue(color), b = GetBValue(color);
-    COLORREF shades[] = {
-        RGB(2 * r / 5, 2 * g / 5, 2 * b / 5),
-        RGB(2 * r / 3, 2 * g / 3, 2 * b / 3),
-        color,
-        RGB((3 * r + 255) / 4, (3 * g + 255) / 4, (3 * b + 255) / 4),
-        RGB((r + 510) / 3, (g + 510) / 3, (b + 510) / 3)
-    };
-    // Sample each output pixel at its center to keep the indexed colors sharp.
-    int source[item_icon_pixels];
-    for (int i = 0; i < size; ++i)
-        source[i] = (2 * i + 1) * item_icon_pixels / (2 * size);
-
-    for (size_t i = 0; i < sizeof(inventory_icons) / sizeof(inventory_icons[0]); ++i) {
-        if (inventory_icons[i].glyph != glyph)
-            continue;
-        HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
-        COLORREF old_color = GetDCBrushColor(dc);
-        for (int y = 0; y < size; ++y) {
-            const char *pixels = inventory_icons[i].pixels[source[y]];
-            for (int x = 0; x < size;) {
-                char pixel = pixels[source[x]];
-                int end = x + 1;
-                while (end < size && pixels[source[end]] == pixel)
-                    ++end;
-                if (pixel != '.') {
-                    RECT run = {left + x, top + y, left + end, top + y + 1};
-                    SetDCBrushColor(dc, shades[pixel - '1']);
-                    FillRect(dc, &run, brush);
-                }
-                x = end;
-            }
-        }
-        SetDCBrushColor(dc, old_color);
-        return;
-    }
+    draw_item_sprite(dc, left, top, size, icon, color);
 }
 
 static void draw_armor_badge(HDC dc, RECT row, int column_width, enum armor_comparison comparison)
@@ -385,7 +350,7 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
             ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &line, NULL, 0, NULL);
             SetBkColor(dc, previous);
         }
-        draw_item_icon(dc, line, grid.width, item->glyph, icon_color);
+        draw_item_icon(dc, line, grid.width, item->icon, icon_color);
         if (item->armor_comparison != ARMOR_UNMARKED)
             draw_armor_badge(dc, line, grid.width, item->armor_comparison);
         sidebar_text(dc, name, baseline, color, details);

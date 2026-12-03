@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "render_internal.h"
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -94,8 +95,52 @@ void rogue_show_combat(int row, int col, enum combat_feedback result, int incomi
     animation_changed();
 }
 
+enum { swing_ms = 144 };
+static struct {
+    ULONGLONG until;
+    double heading;
+    int icon, glyph;
+} swing;
+
+void display_swing(int dr, int dc, int icon, int glyph)
+{
+    swing.until = GetTickCount64() + swing_ms;
+    swing.heading = atan2((double)dr, (double)dc);
+    swing.icon = icon;
+    swing.glyph = glyph;
+    animation_changed();
+}
+
+static void draw_swing(HDC dc, RECT player, RECT dungeon, ULONGLONG now)
+{
+    if (now >= swing.until)
+        return;
+    double phase = 1.0 - (double)(swing.until - now) / swing_ms;
+    double angle = swing.heading + (phase - 0.5) * 1.9;
+    int width = player.right - player.left, height = player.bottom - player.top;
+    double dx = cos(angle) * width, dy = sin(angle) * height;
+    double x = player.left + width * .5, y = player.top + height * .5;
+    int state = SaveDC(dc);
+    if (!state)
+        return;
+    IntersectClipRect(dc, dungeon.left, dungeon.top, dungeon.right, dungeon.bottom);
+    /* Inventory sprites point toward the upper right. Rotate about the
+     * sprite center, which sweeps around the player's hand. */
+    double rotation = angle + .7853981634;
+    float c = (float)cos(rotation), s = (float)sin(rotation);
+    int size = min(item_icon_pixels, max(8, (width + height) / 2));
+    float half = size * .5f;
+    XFORM pose = {c, s, -s, c,
+        (float)(x + .72 * dx) - half * (c - s),
+        (float)(y + .72 * dy) - half * (s + c)};
+    if (SetGraphicsMode(dc, GM_ADVANCED) && SetWorldTransform(dc, &pose))
+        draw_item_sprite(dc, 0, 0, size, swing.icon, item_color(swing.glyph, foreground));
+    RestoreDC(dc, state);
+}
+
 void rogue_clear_combat(void)
 {
+    swing.until = 0;
     combat_next = combat_count = 0;
 }
 
@@ -224,7 +269,7 @@ static COLORREF combat_color(const struct combat_popup *popup, int strength)
 {
     COLORREF color = popup->result == COMBAT_MISS ? RGB(178, 183, 191) :
         popup->incoming ? RGB(255, 116, 109) :
-        popup->result == COMBAT_EXCELLENT ? RGB(255, 221, 90) : RGB(245, 245, 237);
+        popup->result == COMBAT_EXCELLENT ? RGB(244, 255, 28) : RGB(255, 203, 82);
     return RGB(18 + (GetRValue(color) - 18) * strength / 255,
                24 + (GetGValue(color) - 24) * strength / 255,
                25 + (GetBValue(color) - 25) * strength / 255);
@@ -302,7 +347,8 @@ void draw_combat(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
             x += x - side - half_width < dungeon.left ? side : -side;
             top = tile_top + (grid.height - label_height) / 2;
         }
-        top += direction * age * grid.height / combat_lifetime_ms;
+        /* Drift four fifths of a tile over the popup's lifetime. */
+        top += direction * age * grid.height * 4 / (5 * combat_lifetime_ms);
         RECT bounds = {x - half_width, top, x + half_width, top + label_height};
         if (!place_combat_label(&bounds, dungeon, placed, placed_count, direction, 2 * grid.width))
             continue;
@@ -376,6 +422,7 @@ void draw_actors(HDC dc, struct grid_layout grid, int baseline)
                        left + (current_view->player_col + 1) * width, top + (current_view->player_row + 1) * height};
         RECT dungeon = {left, top + height, left + current_view->cols * width, top + (current_view->rows - 1) * height};
         offset_motion(&bounds, hero_motion, motion_now);
+        draw_swing(dc, bounds, dungeon, motion_now);
         draw_player_particles(dc, bounds, dungeon, motion_now);
         draw_player(dc, bounds, baseline, current_view->frame[current_view->player_row * current_view->cols + current_view->player_col]);
     }
