@@ -46,6 +46,7 @@ typedef struct {
     float pan;                  /* -1 .. 1 */
     int   kind;                 /* instrument-specific: struck = MODAL_*, pad: 1 = bass */
     float hard, decay, tone, bright;    /* struck instruments: mallet and body */
+    float delay;                /* drum: seconds after the step it sounds */
 } music_note;
 
 enum { MCTL_CUTOFF };           /* controls: pad filter cutoff, Hz */
@@ -95,12 +96,14 @@ typedef struct {
     float       pad_level, bass_level;
     float       reverb_fb;
     /*
-     * The drum: one bar of eighths, 'X' a full hit, 'x' a soft one, 'g'
-     * a ghost tap on the rim that plays only now and then, '.' a rest.
-     * It plays every drum_bars bars (0 = no drum), tuned to drum_hz.
+     * The hand drum: one bar of sixteenths, a stroke or '.' each.  'B' is
+     * a bass (palm in the middle), 'T' a tone (fingers at the edge), 'S'
+     * a slap; lower case plays it softer, and 'g' is a muffled ghost
+     * stroke that plays half the time.  On the bar before a chord change
+     * drum_fill (4 strokes, or NULL) sometimes replaces the last beat.
+     * drum_hz is the open tone's pitch; the bass is the drum's body below.
      */
-    const char *drums;
-    int         drum_bars;
+    const char *drums, *drum_fill;
     float       drum_hz, drum_level;
 } mood_info;
 
@@ -114,19 +117,19 @@ static const mood_info moods[4] = {
     { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
       MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
       { 0, 3, 4, 6, 2 }, 5, 2, 0.35f, BOWL(VBOWL_METAL, VMALLET_WOOD), VBOWL_METAL,
-      1400, 0.10f, 0.16f, 0.82f, "X..gx.g.", 1, 110, 0.55f },
+      1400, 0.10f, 0.16f, 0.82f, "B.gtS.T.B.t.S.gt", "tTSS", 196, 0.55f },
     { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
       MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
       { 0, 5, 3, 4, 6 }, 5, 2, 0.30f, BOWL(VBOWL_METAL, VMALLET_SUEDE), VBOWL_METAL,
-      1000, 0.12f, 0.18f, 0.85f, "X...x..g", 1,  92, 0.50f },
+      1000, 0.12f, 0.18f, 0.85f, "B..t..T.B..g.TT.", "t.TS", 165, 0.50f },
     { 40, phrygian, 52, 0.18f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
       BOWL(VBOWL_CRYSTAL, VMALLET_SUEDE), 2500, 2.5f, 0.5f, 0.50f, 0.40f,
       { 0, 1, 0, 6 },    4, 4, 0.25f, BOWL(VBOWL_CRYSTAL, VMALLET_WOOD), VBOWL_CRYSTAL,
-      700, 0.13f, 0.20f, 0.88f,  "X.....g.", 2,  72, 0.60f },
+      700, 0.13f, 0.20f, 0.88f,  "B.....g.Bb....T.", "..tT", 131, 0.55f },
     { 36, locrian,  44, 0.08f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
       BOWL(VBOWL_METAL, VMALLET_WOOD), 1200, 4.0f, 0.6f, 0.50f, 0.45f,
       { 0, 1, 4 },       3, 4, 0.35f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
-      450, 0.14f, 0.22f, 0.90f,  "X.......", 2,  55, 0.70f },
+      450, 0.14f, 0.22f, 0.90f,  "Bb......B.......", NULL,      98, 0.60f },
 };
 
 /* ------------------------------------------------------------------ */
@@ -394,51 +397,119 @@ static music_instrument struck_inst = {
 };
 
 /* ------------------------------------------------------------------ */
-/* Instrument: drum                                                    */
+/* Instrument: hand drum                                               */
 /* ------------------------------------------------------------------ */
 
 /*
- * A hand drum: a soft mallet on a modal drum head (MODAL_MEMBRANE), with
- * voices of its own so it never takes one from the melody.  Mostly dry:
+ * A skin drum played by hand, built for the purpose rather than on
+ * modal.c, because a hand stroke needs two things a fixed resonator
+ * can't do: the skin starts sharp and sags as the hit stretches it, and
+ * the hand itself makes a short fleshy noise.
+ *
+ * A voice is the drum head's first six modes (circular membrane ratios)
+ * plus the body's low air resonance, each a decaying sine, all bent down
+ * together from a little sharp; and a burst of filtered noise for the
+ * hand.  The three strokes weigh these differently:
+ *   bass   palm in the middle: mostly body, a soft thump of hand
+ *   tone   fingers at the edge: the head rings open, its own pitch
+ *   slap   fingers snap the edge: upper modes and a bright crack, short
+ *   ghost  a hand resting on the head: barely a tap
+ * Voices of its own, so it never takes one from the melody.  Mostly dry:
  * a drum in a long reverb turns to mud.
  */
 
-#define DRUMS      3
-#define DRUM_GAIN  0.50f
-#define DRUM_WET   0.25f
+enum { STROKE_BASS, STROKE_TONE, STROKE_SLAP, STROKE_GHOST };
 
-static struck_voice drum[DRUMS];
+#define DRUMS      6
+#define DRUM_MODES 6                    /* + the body = 7 partials */
+#define DRUM_GAIN  0.55f
+#define DRUM_WET   0.30f
+#define DRUM_SWING 0.12f                /* late off-beats, of a sixteenth */
+#define SINE_N     2048
+
+static const float drum_ratio[DRUM_MODES] = {
+    1.000f, 1.594f, 2.136f, 2.296f, 2.653f, 2.918f
+};
+#define BODY_RATIO 0.40f                /* the shell's air, under the head */
+
+typedef struct {
+    float body, body_s;                 /* body level and ring, s */
+    float modes[DRUM_MODES], modes_s;   /* head levels; the first mode's ring, s */
+    float bend, bend_s;                 /* starts this much sharp; settles in s */
+    float noise, noise_hz, noise_q, noise_s;    /* the hand */
+    float level;
+} stroke_info;
+
+static const stroke_info strokes[4] = {
+    /* bass */  { 1.00f, 0.45f, { 0.30f, 0.10f, 0.06f, 0.03f, 0.02f, 0.01f }, 0.10f,
+                  0.30f, 0.035f, 0.30f,  450, 0.7f, 0.010f, 1.30f },
+    /* tone */  { 0.12f, 0.15f, { 1.00f, 0.55f, 0.35f, 0.28f, 0.15f, 0.10f }, 0.45f,
+                  0.08f, 0.025f, 0.15f, 1200, 0.8f, 0.005f, 0.85f },
+    /* slap */  { 0.04f, 0.08f, { 0.35f, 0.45f, 0.55f, 0.50f, 0.45f, 0.40f }, 0.07f,
+                  0.05f, 0.015f, 0.90f, 3200, 0.9f, 0.012f, 0.85f },
+    /* ghost */ { 0.05f, 0.05f, { 0.50f, 0.25f, 0.12f, 0.08f, 0.05f, 0.03f }, 0.035f,
+                  0.03f, 0.010f, 0.25f,  900, 0.8f, 0.004f, 0.35f },
+};
+
+typedef struct {
+    int   busy;
+    long  wait;                         /* frames until it sounds */
+    float amp, gain_l, gain_r;
+    float ph[DRUM_MODES + 1], inc[DRUM_MODES + 1];      /* phase in table steps */
+    float env[DRUM_MODES + 1], dec[DRUM_MODES + 1];
+    float bend, bend_dec;
+    float n_env, n_dec, n_atk, n_level;
+    dsp_biquad n_filter;
+    unsigned long n_seed;
+    long  age;
+} drum_voice;
+
+static drum_voice drum[DRUMS];
+static float sine_tab[SINE_N + 1];
 
 static void
 drum_reset(void)
 {
+    int i;
+
     memset(drum, 0, sizeof drum);
+    for (i = 0; i <= SINE_N; i++)
+        sine_tab[i] = (float)sin(2 * PI_F * i / SINE_N);
 }
 
 static void
 drum_play(const music_note *n)
 {
-    modal_params p;
-    struck_voice *v = &drum[0];
+    const stroke_info *st = &strokes[n->kind & 3];
+    drum_voice *v = &drum[0];
     int i;
 
     for (i = 1; i < DRUMS; i++)         /* a free voice, else the oldest */
         if (!drum[i].busy ? v->busy || drum[i].age > v->age : v->busy && drum[i].age > v->age)
             v = &drum[i];
-    p.freq = n->freq;
-    p.decay = n->decay;
-    p.tone = n->tone;
-    p.position = n->bright;             /* 0 = the centre, 0.5 = by the rim */
-    p.bright = 0.3f;
-    p.stretch = 0;
-    p.modes = 8;
-    modal_setup(&v->m, MODAL_MEMBRANE, &p, RATE, 0);
-    memset(&v->e, 0, sizeof v->e);
-    mallet_strike(&v->e, n->amp, n->hard, RATE);
+    memset(v, 0, sizeof *v);
+    for (i = 0; i <= DRUM_MODES; i++) {
+        float hz = n->freq * (i < DRUM_MODES ? drum_ratio[i] : BODY_RATIO);
+        float ring = i < DRUM_MODES ? st->modes_s / (float)pow(drum_ratio[i], 1.3f) : st->body_s;
+        if (hz > RATE * 0.45f)
+            continue;
+        v->inc[i] = hz * SINE_N / RATE;
+        v->env[i] = i < DRUM_MODES ? st->modes[i] : st->body;
+        v->dec[i] = (float)exp(-6.9078 / (ring * RATE));
+        v->ph[i] = 0.25f * SINE_N * (i & 1);    /* mixed phases: no spike */
+    }
+    v->bend = st->bend;
+    v->bend_dec = (float)exp(-1.0 / (st->bend_s * RATE));
+    v->n_env = 1;
+    v->n_dec = (float)exp(-1.0 / (st->noise_s * RATE));
+    v->n_level = st->noise;
+    v->n_seed = 0x2545F491UL ^ (unsigned long)(n->freq * 977) ^ xrand();
+    dsp_biquad_set(&v->n_filter, DSP_BANDPASS, st->noise_hz, st->noise_q, 0, RATE);
+    v->amp = n->amp * st->level;
     v->gain_l = (float)sqrt(0.5f - n->pan * 0.5f);
     v->gain_r = (float)sqrt(0.5f + n->pan * 0.5f);
+    v->wait = (long)(n->delay * RATE);
     v->busy = 1;
-    v->age = 0;
 }
 
 static void
@@ -447,18 +518,49 @@ drum_render(float *out, float *wet, int frames)
     int i, k;
 
     for (k = 0; k < DRUMS; k++) {
-        struck_voice *v = &drum[k];
+        drum_voice *v = &drum[k];
         if (!v->busy)
             continue;
+        v->age += frames;
         for (i = 0; i < frames; i++) {
-            float y = modal_tick(&v->m, mallet_tick(&v->e)) * DRUM_GAIN;
+            float y = 0, bend, x;
+            int j;
+            if (v->wait > 0) {
+                v->wait--;
+                continue;
+            }
+            bend = 1 + v->bend;
+            v->bend *= v->bend_dec;
+            for (j = 0; j <= DRUM_MODES; j++) {
+                float ph = v->ph[j], f;
+                int t;
+                if (v->env[j] < 1e-5f)
+                    continue;
+                t = (int)ph;
+                f = ph - t;
+                y += (sine_tab[t] + (sine_tab[t + 1] - sine_tab[t]) * f) * v->env[j];
+                ph += v->inc[j] * bend;
+                v->ph[j] = ph >= SINE_N ? ph - SINE_N : ph;
+                v->env[j] *= v->dec[j];
+            }
+            /* the hand: noise, a 1 ms rise, then a quick fall */
+            v->n_seed = v->n_seed * 1664525UL + 1013904223UL;
+            x = ((float)((v->n_seed >> 9) & 0x7FFF) / 16384.0f - 1) * v->n_env * v->n_atk;
+            v->n_atk += (1 - v->n_atk) * 0.0227f;
+            v->n_env *= v->n_dec;
+            y += dsp_biquad_tick(&v->n_filter, x) * v->n_level;
+            y *= v->amp * DRUM_GAIN;
             out[i * 2] += y * v->gain_l;
             out[i * 2 + 1] += y * v->gain_r;
             wet[i] += y * DRUM_WET;
-            if ((++v->age & 1023) == 0 && !modal_active(&v->m)) {
+        }
+        if (v->wait <= 0) {                 /* rung out? */
+            float e = v->n_env;
+            int j;
+            for (j = 0; j <= DRUM_MODES; j++)
+                e += v->env[j];
+            if (e < 1e-4f)
                 v->busy = 0;
-                break;
-            }
         }
     }
 }
@@ -1121,28 +1223,58 @@ melody_step(const mood_info *mi)
     }
 }
 
-/* the drum's part for this eighth, from the mood's pattern */
+/* a hand stroke on the drum: 'B' 'T' 'S' (soft in lower case) or 'g' */
+static void
+drum_hit(const mood_info *mi, char c, int pos, float delay)
+{
+    music_note n;
+    float vel;
+
+    memset(&n, 0, sizeof n);
+    switch (c) {
+    case 'B': case 'b': n.kind = STROKE_BASS;  break;
+    case 'T': case 't': n.kind = STROKE_TONE;  break;
+    case 'S': case 's': n.kind = STROKE_SLAP;  break;
+    default:            n.kind = STROKE_GHOST; break;
+    }
+    vel = c == 'g' ? 1.0f : c >= 'a' ? 0.55f : pos % 4 == 0 ? 1.0f : 0.85f;
+    n.amp = mi->drum_level * vel * (0.88f + 0.24f * frand());
+    n.freq = mi->drum_hz * (0.985f + 0.03f * frand());
+    n.pan = (pos & 1 ? 0.12f : -0.18f) + 0.06f * (frand() - 0.5f);    /* two hands */
+    n.delay = delay;
+    drum_inst.play(&n);
+}
+
+/*
+ * The drum's part for this eighth: two sixteenths of the mood's pattern,
+ * the second one a touch late (swing), each a few ms off the grid as a
+ * hand would be.  Now and then a slap gets a flam (a grace note first).
+ */
 static void
 drum_step(const mood_info *mi)
 {
-    char c;
-    music_note n;
+    static int fill;
+    float sixteenth = step_frames * 0.5f / RATE;
+    int half;
 
-    if (mi->drum_bars == 0 || bar % mi->drum_bars != 0)
+    if (mi->drums == NULL)
         return;
-    c = mi->drums[step];
-    if (c == '.' || (c == 'g' && frand() >= 0.35f))
-        return;
-    memset(&n, 0, sizeof n);
-    n.freq = mi->drum_hz * (c == 'g' ? 1.5f : 1.0f) * (0.98f + 0.04f * frand());
-    n.amp = mi->drum_level * (c == 'X' ? 1.0f : c == 'x' ? 0.6f : 0.3f)
-            * (0.9f + 0.2f * frand());
-    n.hard = c == 'g' ? 2500.0f : 700.0f;    /* palm in the middle, fingers on the rim */
-    n.decay = c == 'g' ? 0.25f : 0.6f;
-    n.tone = 0.5f;
-    n.bright = c == 'g' ? 0.45f : 0.1f;
-    n.pan = c == 'g' ? 0.25f : -0.1f;
-    drum_inst.play(&n);
+    if (step == 0)
+        fill = mi->drum_fill != NULL && (bar + 1) % mi->bars_per_chord == 0
+               && frand() < 0.5f;
+    for (half = 0; half < 2; half++) {
+        int pos = step * 2 + half;
+        char c = fill && pos >= 12 ? mi->drum_fill[pos - 12] : mi->drums[pos];
+        float delay = 0.002f + 0.006f * frand()
+                      + half * sixteenth * (1 + DRUM_SWING);
+        if (c == '.' || (c == 'g' && frand() >= 0.5f))
+            continue;
+        if (c == 'S' && frand() < 0.2f) {
+            drum_hit(mi, 'g', pos, delay);
+            delay += 0.022f;
+        }
+        drum_hit(mi, c, pos, delay);
+    }
 }
 
 static void

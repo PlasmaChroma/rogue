@@ -276,17 +276,31 @@ over a drum).
 
 | Tier | Mode | Tempo | Melody | Struck bowls | Singing bowl | Drum | Feel |
 |---|---|---|---|---|---|---|---|
-| shallow | D dorian | 76 bpm | marimba | metal, wood mallet | metal | `X..gx.g.` every bar, 110 Hz | most active |
-| deep | A aeolian | 62 bpm | soft bars | metal, suede mallet | metal | `X...x..g` every bar, 92 Hz | calmer |
-| abyss | E phrygian | 52 bpm | crystal bowls | crystal, wood mallet | crystal | `X.....g.` every 2nd bar, 72 Hz | long chords, sparse |
-| depths | C locrian | 44 bpm | metal bowls | metal, felt mallet | metal | `X.......` every 2nd bar, 55 Hz | very sparse, low |
+| shallow | D dorian | 76 bpm | marimba | metal, wood mallet | metal | `B.gtS.T.B.t.S.gt`, 196 Hz | most active |
+| deep | A aeolian | 62 bpm | soft bars | metal, suede mallet | metal | `B..t..T.B..g.TT.`, 165 Hz | calmer |
+| abyss | E phrygian | 52 bpm | crystal bowls | crystal, wood mallet | crystal | `B.....g.Bb....T.`, 131 Hz | long chords, sparse |
+| depths | C locrian | 44 bpm | metal bowls | metal, felt mallet | metal | `Bb......B.......`, 98 Hz | very sparse, low |
 
-The **drum** is a hand drum: a soft mallet on a modal drum head, on voices
-of its own. A pattern is one bar of eighths: `X` a full hit in the middle of
-the head, `x` a softer one, `g` a ghost tap near the rim that plays about a
-third of the time, and `.` a rest. It sends only a quarter as much to the
-music's reverb as the other instruments, so it stays dry and close. Its
-hits peak at about half the music's peaks.
+The **drum** is a skin drum played by hand, synthesized for the purpose:
+the head's first six modes plus the shell's low air resonance, each a
+decaying sine, all starting a little sharp and sagging as the skin
+settles; and a short burst of filtered noise for the hand. Its strokes:
+
+- `B` **bass**: the palm in the middle, mostly the shell's low boom;
+- `T` **tone**: the fingers at the edge, the head ringing open at its pitch;
+- `S` **slap**: the fingers snapping the edge, a bright crack;
+- `g` **ghost**: a muffled tap with the hand resting on the head, played
+  half the time;
+- lower case plays a stroke softly, and `.` is a rest.
+
+A pattern is one bar of sixteenths. A hand plays it: the off-beat
+sixteenths swing a little late, each stroke lands a few ms off the grid,
+the two hands sit slightly apart in the stereo field, the velocity and the
+pitch drift a little, and a slap sometimes gets a flam. On the bar before
+a chord change, half the time a fill replaces the last beat (`tTSS` near
+the surface, none in the depths). It sends little to the music's reverb,
+so it stays dry and close. Its hits peak at about 40% of the music's peaks,
+and it costs about 0.3% of one core.
 
 The **Music depth** option holds one of these moods on every level instead
 (see In-game settings).
