@@ -11,6 +11,9 @@
  */
 
 #include <curses.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include "rogue.h"
 
 /*
@@ -137,7 +140,14 @@ gethand()
 	    msg("left or right ring? ");
 	else
 	    msg("left hand or right hand? ");
-	if ((c = readchar()) == ESCAPE)
+#ifdef ROGUE_WIN_SCREEN
+	c = rogue_take_clicked_hand();
+	if (c == 0)
+	    c = readchar();
+#else
+	c = readchar();
+#endif
+	if (c == ESCAPE)
 	    return -1;
 	mpos = 0;
 	if (c == 'l' || c == 'L')

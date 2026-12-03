@@ -5,11 +5,21 @@
 
 enum { display_pack_capacity = 23 };
 enum display_equipment { PACK_ITEM, PACK_WEAPON, PACK_ARMOR, PACK_LEFT_RING, PACK_RIGHT_RING };
+enum item_action {
+    ITEM_NO_ACTION, ITEM_EAT, ITEM_DRINK, ITEM_READ, ITEM_WIELD, ITEM_WEAR, ITEM_REMOVE_ARMOR,
+    ITEM_PUT_ON, ITEM_REMOVE_RING, ITEM_THROW, ITEM_ZAP
+};
 
 struct display_item {
     char slot;
     enum display_equipment equipped;
+    enum item_action action;
     char name[64];
+};
+
+struct display_sightings {
+    unsigned short glyphs[128];
+    int kinds;
 };
 
 struct display_status {
@@ -19,7 +29,16 @@ struct display_status {
     int level, xp, xp_floor, xp_next;
     int item_count;
     struct display_item items[display_pack_capacity];
+    struct display_sightings enemies, floor_items;
 };
+
+struct display_map_action {
+    char command, direction, item;
+    const char *hint;
+};
+
+struct display_map_action screen_map_action(int row, int col);
+char screen_map_direction(int row, int col);
 
 void display_open(int rows, int cols, const chtype *cells,
                   const char *(*describe)(int ch));

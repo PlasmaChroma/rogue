@@ -14,6 +14,9 @@
 #include <curses.h>
 #include <string.h>
 #include <ctype.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include "rogue.h"
 
 /*
@@ -488,7 +491,18 @@ get_dir()
 	do
 	{
 	    gotit = TRUE;
-	    switch (dir_ch = readchar())
+#ifdef ROGUE_WIN_SCREEN
+	    dir_ch = (char)rogue_take_clicked_direction();
+	    if (dir_ch == '\0')
+	    {
+		rogue_set_direction_input(TRUE);
+		dir_ch = readchar();
+		rogue_set_direction_input(FALSE);
+	    }
+#else
+	    dir_ch = readchar();
+#endif
+	    switch (dir_ch)
 	    {
 		case 'h': case'H': delta.y =  0; delta.x = -1;
 		when 'j': case'J': delta.y =  1; delta.x =  0;

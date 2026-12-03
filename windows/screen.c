@@ -20,10 +20,135 @@ WINDOW *stdscr, *curscr;
 int LINES = 24, COLS = 80;
 static int ended = 1;
 static int timeout_ms;
+static char recent_zap;
+
+static const char directions[] = "ykuh.lbjn";
 
 static chtype *cell_at(WINDOW *win, int row, int col)
 {
     return win->cells + row * win->stride + col;
+}
+
+static int direction_index(int dy, int dx)
+{
+    return 3 * (1 + (dy > 0) - (dy < 0)) + 1 + (dx > 0) - (dx < 0);
+}
+
+char screen_map_direction(int row, int col)
+{
+    int dy = row - hero.y;
+    int dx = col - hero.x;
+    if ((dy == 0 && dx == 0) || (dy != 0 && dx != 0 && abs(dy) != abs(dx)))
+        return 0;
+    return directions[direction_index(dy, dx)];
+}
+
+void rogue_remember_zap(char slot)
+{
+    recent_zap = slot;
+}
+
+static int map_bounds(int row, int col)
+{
+    return row > 0 && row < NUMLINES - 1 && col >= 0 && col < NUMCOLS;
+}
+
+static int map_glyph(int row, int col)
+{
+    return *cell_at(curscr, row, col) & A_CHARTEXT;
+}
+
+static int monster_glyph(int glyph)
+{
+    return glyph >= 'A' && glyph <= 'Z';
+}
+
+static int clear_shot(int row, int col)
+{
+    int dy = (row > hero.y) - (row < hero.y);
+    int dx = (col > hero.x) - (col < hero.x);
+    for (int y = hero.y + dy, x = hero.x + dx; y != row || x != col; y += dy, x += dx) {
+        int glyph = map_glyph(y, x);
+        if (!step_ok(glyph) || glyph == DOOR)
+            return 0;
+    }
+    return 1;
+}
+
+static char first_map_step(int row, int col)
+{
+    char first[NUMLINES][NUMCOLS] = {{0}};
+    coord queue[NUMLINES * NUMCOLS];
+    size_t head = 0, tail = 0;
+    int preferred = direction_index(row - hero.y, col - hero.x);
+    queue[tail++] = hero;
+    first[hero.y][hero.x] = '.';
+
+    while (head < tail) {
+        coord current = queue[head++];
+        for (int i = 0; i < 9; ++i) {
+            int direction = (preferred + i) % 9;
+            int dy = direction / 3 - 1, dx = direction % 3 - 1;
+            int y = current.y + dy, x = current.x + dx;
+            if (!map_bounds(y, x) || first[y][x])
+                continue;
+            int destination = y == row && x == col;
+            int glyph = map_glyph(y, x);
+            if ((!step_ok(glyph) && !(destination && monster_glyph(glyph))) ||
+                (glyph == TRAP && !destination))
+                continue;
+            if (dy && dx) {
+                int horizontal = map_glyph(current.y, x);
+                int vertical = map_glyph(y, current.x);
+                if ((!step_ok(horizontal) && !monster_glyph(horizontal)) ||
+                    (!step_ok(vertical) && !monster_glyph(vertical)))
+                    continue;
+            }
+            char previous = first[current.y][current.x];
+            first[y][x] = previous == '.' ? directions[direction] : previous;
+            if (destination)
+                return first[y][x];
+            queue[tail++] = (coord){x, y};
+        }
+    }
+    return 0;
+}
+
+struct display_map_action screen_map_action(int row, int col)
+{
+    struct display_map_action none = {0};
+    if (!map_bounds(row, col) || !map_bounds(hero.y, hero.x) ||
+        (row == hero.y && col == hero.x))
+        return none;
+    int glyph = map_glyph(row, col);
+    int monster = monster_glyph(glyph) && moat(row, col) != NULL;
+    int adjacent = abs(row - hero.y) <= 1 && abs(col - hero.x) <= 1;
+    if (monster) {
+        char direction = screen_map_direction(row, col);
+        if (direction && clear_shot(row, col)) {
+            if (last_comm == 'z' && recent_zap &&
+                abs(row - hero.y) <= BOLT_LENGTH && abs(col - hero.x) <= BOLT_LENGTH) {
+                for (THING *item = pack; item != NULL; item = next(item))
+                    if (item->o_type == STICK && item->o_packch == recent_zap)
+                        return (struct display_map_action){'z', direction, recent_zap, "Repeat zap"};
+            }
+            if (!adjacent && cur_weapon != NULL && cur_weapon->o_type == WEAPON &&
+                cur_weapon->o_which == BOW) {
+                for (THING *item = pack; item != NULL; item = next(item))
+                    if (item->o_type == WEAPON && (item->o_flags & ISMISL) &&
+                        item->o_launch == BOW)
+                        return (struct display_map_action){'t', direction, item->o_packch, "Shoot"};
+            }
+        }
+    } else if (!step_ok(glyph))
+        return none;
+
+    char step = first_map_step(row, col);
+    if (!step)
+        return none;
+    const char *hint = monster && adjacent && step == screen_map_direction(row, col) ?
+        "Attack" : "Move toward";
+    return (struct display_map_action){step, 0, 0, hint};
 }
 
 WINDOW *newwin(int rows, int cols, int y, int x)
@@ -141,6 +266,25 @@ static enum display_equipment equipment_slot(const THING *item)
     return PACK_ITEM;
 }
 
+static enum item_action inventory_action(const THING *item, enum display_equipment equipped)
+{
+    switch (item->o_type) {
+    case FOOD: return ITEM_EAT;
+    case POTION: return ITEM_DRINK;
+    case SCROLL: return ITEM_READ;
+    case ARMOR: return equipped == PACK_ARMOR ? ITEM_REMOVE_ARMOR : ITEM_WEAR;
+    case RING: return equipped == PACK_ITEM ? ITEM_PUT_ON : ITEM_REMOVE_RING;
+    case STICK: return ITEM_ZAP;
+    case WEAPON:
+        if (equipped == PACK_WEAPON)
+            return ITEM_NO_ACTION;
+        if (item->o_which == ARROW || item->o_which == DART || item->o_which == SHIRAKEN)
+            return ITEM_THROW;
+        return ITEM_WIELD;
+    default: return ITEM_NO_ACTION;
+    }
+}
+
 static void snapshot_inventory(struct display_status *status)
 {
     // The shared naming routine uses the game's scratch buffer.
@@ -157,11 +301,46 @@ static void snapshot_inventory(struct display_status *status)
             struct display_item *row = &status->items[status->item_count++];
             row->slot = item->o_packch;
             row->equipped = slot;
+            row->action = inventory_action(item, slot);
             snprintf(row->name, sizeof(row->name), "%s", inv_name(item, FALSE));
         }
     }
     inv_describe = describe;
     memcpy(prbuf, saved_prbuf, sizeof(saved_prbuf));
+}
+
+static int item_glyph(int glyph)
+{
+    switch (glyph) {
+    case GOLD: case POTION: case SCROLL: case FOOD: case WEAPON: case ARMOR:
+    case AMULET: case RING: case STICK:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void record_sighting(struct display_sightings *sightings, int glyph)
+{
+    if (sightings->glyphs[glyph]++ == 0)
+        ++sightings->kinds;
+}
+
+static void snapshot_sightings(struct display_status *status)
+{
+    for (int row = 1; row < NUMLINES - 1; ++row) {
+        for (int col = 0; col < NUMCOLS; ++col) {
+            int glyph = map_glyph(row, col);
+            THING *monster = moat(row, col);
+            int visible_monster = monster != NULL && (see_monst(monster) || on(player, SEEMONST));
+            if (monster_glyph(glyph) && visible_monster)
+                record_sighting(&status->enemies, glyph);
+            // Include anything presented as an item, including a disguised mimic.
+            else if (item_glyph(glyph) && cansee(row, col) &&
+                     (visible_monster || find_obj(row, col) != NULL))
+                record_sighting(&status->floor_items, glyph);
+        }
+    }
 }
 
 int wrefresh(WINDOW *win)
@@ -199,6 +378,7 @@ int wrefresh(WINDOW *win)
             .xp_next = e_levels[xp_index]
         };
         snapshot_inventory(&status);
+        snapshot_sightings(&status);
         hud = &status;
     }
     display_present(curscr->row, curscr->col, !curscr->hide_cursor,

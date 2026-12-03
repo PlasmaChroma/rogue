@@ -12,6 +12,9 @@
  */
 
 #include <curses.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include <string.h>
 #include <ctype.h>
 #include "rogue.h"
@@ -61,6 +64,9 @@ do_zap()
 	msg("you can't zap with that!");
 	return;
     }
+#ifdef ROGUE_WIN_SCREEN
+    rogue_remember_zap(0);
+#endif
     if (obj->o_charges == 0)
     {
 	msg("nothing happens");
@@ -238,6 +244,9 @@ do_zap()
 #endif
     }
     obj->o_charges--;
+#ifdef ROGUE_WIN_SCREEN
+    rogue_remember_zap(obj->o_packch);
+#endif
 }
 
 /*

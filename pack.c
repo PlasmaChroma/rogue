@@ -12,6 +12,9 @@
 
 #include <string.h>
 #include <curses.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include <ctype.h>
 #include "rogue.h"
 
@@ -404,7 +407,13 @@ get_item(char *purpose, int type)
 	    if (terse)
 		addmsg(" what");
 	    msg("? (* for list): ");
+#ifdef ROGUE_WIN_SCREEN
+	    ch = (char)rogue_take_clicked_item();
+	    if (ch == '\0')
+		ch = readchar();
+#else
 	    ch = readchar();
+#endif
 	    mpos = 0;
 	    /*
 	     * Give the poor player a chance to abort the command

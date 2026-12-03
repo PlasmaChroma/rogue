@@ -210,16 +210,26 @@ are marked `[SYSTEM]`. Use Up/Down or
 Page Up/Page Down to scroll, Home/End to jump, and backtick or Esc to return
 to the dungeon. The `-s` option displays high scores in the game window.
 The in-game `!` command still opens a separate command shell on demand.
-Run from a writable directory for the local scoreboard (`rogue.scr`).
+High scores are stored in `Documents\rogue.scr`. On first use, Rogue can
+import an existing scoreboard from the launch directory or beside the executable.
 
 The left sidebar shows your character stats and inventory, including the
 raw food counter and current hunger state. HP and XP keep their bars, and
 the XP bar starts a new interval when you level up. Equipped
-items appear first and are labeled by slot. Scroll over the sidebar to see
-the rest of a long inventory, or press `i` for Rogue's full inventory view.
-Hover over a dungeon tile to see its description below the map.
-Combat shows floating Hit and Miss labels, with yellow for an excellent
-hit. Routine messages appear without a pause and stay available in history.
+items appear first and are labeled by slot. Below inventory, the sidebar
+lists visible enemies and then visible floor items by glyph and name.
+Scroll over the sidebar for more rows, or press `i` for Rogue's full inventory view.
+When Rogue is waiting for a command, hover over an inventory row to see
+what clicking it does. Consuming items, using ammunition or charges, and
+removing gear require confirmation.
+Hover over a dungeon tile for its description and click action. A click
+takes one step along a route through the displayed map or attacks an
+adjacent monster. A lined-up monster can be shot if you're wielding a
+bow and have arrows, or zapped again if your last action used a wand.
+When asked for a direction, click along one of the eight straight lines.
+Combat labels rise above monsters and drift down below the player. Hits
+on monsters are white, excellent hits are yellow, and hits the player takes
+are red. Routine messages appear without a pause and stay available in history.
 
 Closing the game window saves the run. Launch Rogue again with no arguments
 to resume from the default save (`rogue.save` in your Documents folder, or

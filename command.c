@@ -14,6 +14,9 @@
 #include <string.h>
 #include <curses.h>
 #include <ctype.h>
+#ifdef ROGUE_WIN_SCREEN
+#include "console.h"
+#endif
 #include "rogue.h"
 
 /*
@@ -76,7 +79,13 @@ command()
 		ch = countch;
 	    else
 	    {
+#ifdef ROGUE_WIN_SCREEN
+		rogue_set_command_input(TRUE);
+#endif
 		ch = readchar();
+#ifdef ROGUE_WIN_SCREEN
+		rogue_set_command_input(FALSE);
+#endif
 		move_on = FALSE;
 		if (mpos != 0)		/* Erase message if its there */
 		    msg("");
@@ -426,6 +435,12 @@ over:
 			otherwise:
 			    illcom(ch);
 		    }
+#ifdef ROGUE_WIN_SCREEN
+	    // A command can fail before reaching its item or hand prompt.
+	    rogue_take_clicked_item();
+	    rogue_take_clicked_hand();
+	    rogue_take_clicked_direction();
+#endif
 		    else
 #endif
 			illcom(ch);

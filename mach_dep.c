@@ -46,6 +46,10 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <time.h>
+#ifdef ROGUE_WIN_SCREEN
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <curses.h>
 #include "console.h"
 #include "extern.h"
@@ -69,6 +73,41 @@ bool allscore = FALSE;
 #ifdef CHECKTIME
 static int num_checks;		/* times we've gone over in checkout() */
 #endif /* CHECKTIME */
+
+#if defined(ROGUE_WIN_SCREEN) && defined(SCOREFILE)
+static char scorefile_path[MAXSTR];
+#ifdef LOCKFILE
+static char lockfile_path[MAXSTR];
+#endif
+
+static bool
+copy_legacy_scores(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && info.st_size > 0 &&
+	   CopyFileA(path, scorefile_path, TRUE);
+}
+
+static void
+import_legacy_scores(void)
+{
+    char executable[MAXSTR];
+    if (!copy_legacy_scores(SCOREFILE))
+    {
+	DWORD length = GetModuleFileNameA(NULL, executable, sizeof(executable));
+	if (length == 0 || length >= sizeof(executable))
+	    return;
+	char *filename = strrchr(executable, '\\');
+	if (filename == NULL || (size_t)(filename + 1 - executable) + sizeof(SCOREFILE) >
+	    sizeof(executable))
+	    return;
+	strcpy(filename + 1, SCOREFILE);
+	if (!copy_legacy_scores(executable))
+	    return;
+    }
+    md_chmod(scorefile_path, 0664);
+}
+#endif
 
 /*
  * init_check:
@@ -101,7 +140,19 @@ void
 open_score()
 {
 #ifdef SCOREFILE
+#ifdef ROGUE_WIN_SCREEN
+    if (scorefile_path[0] == '\0')
+    {
+	const char *folder = md_gethomedir();
+	snprintf(scorefile_path, sizeof(scorefile_path), "%s%s", folder, SCOREFILE);
+#ifdef LOCKFILE
+	snprintf(lockfile_path, sizeof(lockfile_path), "%s%s", folder, LOCKFILE);
+#endif
+    }
+    char *scorefile = scorefile_path;
+#else
     char *scorefile = SCOREFILE;
+#endif
      /* 
       * We drop setgid privileges after opening the score file, so subsequent 
       * open()'s will fail.  Just reuse the earlier filehandle. 
@@ -114,6 +165,13 @@ open_score()
 
     scoreboard = fopen(scorefile, "r+");
 
+#ifdef ROGUE_WIN_SCREEN
+    if (scoreboard == NULL && errno == ENOENT)
+    {
+	import_legacy_scores();
+	scoreboard = fopen(scorefile, "r+");
+    }
+#endif
     if ((scoreboard == NULL) && (errno == ENOENT))
     {
     	scoreboard = fopen(scorefile, "w+");
@@ -381,7 +439,11 @@ lock_sc()
 #if defined(SCOREFILE) && defined(LOCKFILE)
     int cnt;
     static struct stat sbuf;
+#ifdef ROGUE_WIN_SCREEN
+    char *lockfile = lockfile_path;
+#else
     char *lockfile = LOCKFILE;
+#endif
 
 over:
     if ((lfd=fopen(lockfile, "w+")) != NULL)
@@ -450,7 +512,11 @@ unlock_sc()
     if (lfd != NULL)
         fclose(lfd);
     lfd = NULL;
+#ifdef ROGUE_WIN_SCREEN
+    md_unlink(lockfile_path);
+#else
     md_unlink(LOCKFILE);
+#endif
 #endif
 }
 
