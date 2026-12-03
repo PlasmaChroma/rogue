@@ -164,11 +164,15 @@ reverb (4 combs and 2 allpasses per side). It costs about 1% of one CPU core.
 
 ## In-game settings
 
-The options screen (`O`) has three sliders at the bottom: **Master
-volume** (scales everything), **Ambience volume** and **Music volume**. Use ←/→ or h/l to move 5% (H/L to move 20%)
-and Enter to accept. Changes are heard immediately. They're saved to
-`rogue-sound.ini` beside the save file (your Documents folder) and loaded at
-startup. `ROGUEOPTS=volume=60,ambience=40,music=30` also works and wins over the file.
+The options screen (`O`) has four sliders at the bottom: **Master volume**
+(scales everything), **Effects volume** (game event sounds), **Ambience
+volume** and **Music volume**. On the Windows screen the options are a menu.
+Click an option to change it. A slider follows a click or a drag on its bar,
+or the mouse wheel over it; sliders take no keys. "Save file" opens the Save
+As dialog. Changes are heard immediately. They're saved to `rogue-sound.ini`
+beside the save file (your Documents folder) and loaded at startup.
+`ROGUEOPTS=volume=60,effects=90,ambience=40,music=30` also works and wins
+over the file.
 
 ## Integration (done)
 

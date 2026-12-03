@@ -68,6 +68,9 @@ void        snd_play(snd_event ev);
 /* master volume, 0..100 (default 80); 0 or enabled==0 mutes */
 void        snd_set_volume(int volume);
 int         snd_get_volume(void);
+/* game event sounds only (not ambience or music), on top of master */
+void        snd_set_effects_volume(int volume);     /* 0..100, default 100 */
+int         snd_get_effects_volume(void);
 void        snd_set_enabled(int enabled);
 int         snd_get_enabled(void);
 

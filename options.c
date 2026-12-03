@@ -47,7 +47,8 @@ static bool	sf_shown;	/* see_floor as last drawn on the map */
  * Volume sliders.  o_opt points at one of these ids; the value itself
  * lives in the sound module.
  */
-static int	slider_volume = 0, slider_ambience = 1, slider_music = 2;
+static int	slider_volume = 0, slider_ambience = 1, slider_music = 2,
+		slider_effects = 3;
 void	put_slider(void *vp);
 int	get_slider(void *vp, WINDOW *win);
 static int	slider_get(int id);
@@ -55,19 +56,23 @@ static void	slider_set(int id, int value);
 #endif
 
 /*
- * On the Windows screen the sliders also take the mouse: click or drag
- * on a bar to set it, or turn the wheel over its line.  This works from
- * any prompt on the options screen, because every prompt reads its keys
- * through opt_readchar().
+ * On the Windows screen the options screen is a menu instead of a walk
+ * through every prompt: click an option (or move to it with j/k or the
+ * arrows and press Enter) to change it, and nothing moves on by itself
+ * afterwards.  Sliders take only the mouse (click, drag, or the wheel);
+ * "Save file" opens the Windows Save As dialog.  Keys are read through
+ * opt_readchar(), which handles the mouse events.
  */
 #if defined(ROGUE_SOUND) && defined(ROGUE_WIN_SCREEN)
 #define OPT_MOUSE
-static int	slider_active = -1;	/* optlist index being keyed, or -1 */
 static int	slider_hover = -1;	/* optlist index showing a hover hint */
-static int	opt_current = -1;	/* optlist index of the active prompt */
-static int	opt_jump = -1;		/* clicked line to move the prompt to */
+static int	opt_current = -1;	/* optlist index of the selected line */
+static int	opt_jump = -1;		/* clicked line to change next */
 static int	opt_was_down;		/* mouse button state last time */
+static int	opt_press_row = -1;	/* line the button went down on */
+static bool	opt_editing;		/* typing into the current line */
 static char	opt_readchar(void);
+static void	opt_menu(void);
 #else
 #define opt_readchar()	readchar()
 #endif
@@ -96,6 +101,8 @@ OPTION	optlist[] = {
 #ifdef ROGUE_SOUND
     {"volume",	 "Master volume",
 		 &slider_volume,	put_slider,	get_slider	},
+    {"effects",	 "Effects volume",
+		 &slider_effects,	put_slider,	get_slider	},
     {"ambience", "Ambience volume",
 		 &slider_ambience,	put_slider,	get_slider	},
     {"music",	 "Music volume",
@@ -127,29 +134,23 @@ option()
     /*
      * Set values
      */
+    sf_shown = see_floor;
 #ifdef OPT_MOUSE
+    (void)retval;
     rogue_set_text_mouse(TRUE);		/* the whole screen takes the mouse */
     slider_hover = -1;
     opt_was_down = FALSE;
-#endif
-    sf_shown = see_floor;
+    opt_press_row = -1;
+    opt_menu();
+    rogue_text_highlight(-1, 0, 0);
+    rogue_set_text_mouse(FALSE);
+    opt_current = -1;
+#else
     wmove(hw, 0, 0);
     for (op = optlist; op <= &optlist[NUM_OPTS-1]; op++)
     {
 	pr_optname(op);
-#ifdef OPT_MOUSE
-	opt_current = (int)(op - optlist);
-	opt_jump = -1;
-#endif
 	retval = (*op->o_getfunc)(op->o_opt, hw);
-#ifdef OPT_MOUSE
-	if (retval == NORM && opt_jump >= 0)	/* a click moved the prompt */
-	{
-	    wmove(hw, opt_jump, 0);
-	    op = &optlist[opt_jump] - 1;
-	    continue;
-	}
-#endif
 	if (retval)
 	{
 	    if (retval == QUIT)
@@ -166,20 +167,17 @@ option()
 	    }
 	}
     }
-    /*
-     * Switch back to original screen
-     */
-#ifdef OPT_MOUSE
-    rogue_set_text_mouse(FALSE);
-    opt_current = -1;
-#endif
-#ifdef ROGUE_SOUND
-    snd_save_settings(sound_settings_file());
-#endif
     wmove(hw, LINES - 1, 0);
     waddstr(hw, "--Press space to continue--");
     wrefresh(hw);
     wait_for(' ');
+#endif
+    /*
+     * Switch back to original screen
+     */
+#ifdef ROGUE_SOUND
+    snd_save_settings(sound_settings_file());
+#endif
     clearok(curscr, TRUE);
     touchwin(stdscr);
     after = FALSE;
@@ -236,13 +234,16 @@ static int
 slider_get(int id)
 {
     return id == slider_ambience ? snd_get_ambience_volume() :
-	   id == slider_music ? snd_get_music_volume() : snd_get_volume();
+	   id == slider_music ? snd_get_music_volume() :
+	   id == slider_effects ? snd_get_effects_volume() : snd_get_volume();
 }
 
 static void
 slider_set(int id, int value)
 {
-    if (id == slider_ambience)
+    if (id == slider_effects)
+	snd_set_effects_volume(value);
+    else if (id == slider_ambience)
 	snd_set_ambience_volume(value);
     else if (id == slider_music)
 	snd_set_music_volume(value);
@@ -288,7 +289,7 @@ slider_change(int id, int value)
     if (value == slider_get(id))
 	return;
     slider_set(id, value);
-    if (id == slider_volume)
+    if (id == slider_volume || id == slider_effects)
 	SOUND(SND_PICKUP);
 }
 
@@ -302,8 +303,8 @@ slider_bar_col(OPTION *op)
 /*
  * draw_slider_line:
  *	Redraw a slider's value on its own line of the options screen,
- *	with the keyboard help if it is being edited, or what a click
- *	would set it to if the mouse is over the bar (hover < 0: none).
+ *	with what a click would set it to if the mouse is over the bar
+ *	(hover < 0: none), or the keyboard help without a mouse.
  */
 static void
 draw_slider_line(OPTION *op, int hover)
@@ -313,9 +314,7 @@ draw_slider_line(OPTION *op, int hover)
     wmove(hw, row, slider_bar_col(op) - 1);
     put_slider(op->o_opt);
 #ifdef OPT_MOUSE
-    if (row == slider_active)
-	waddstr(hw, "   <- -> or click, Enter when done");
-    else if (hover >= 0)
+    if (hover >= 0)
 	wprintw(hw, "   click: %d%%", hover);
 #else
     (void)hover;
@@ -363,28 +362,47 @@ opt_redraw_value(OPTION *op)
     wclrtoeol(hw);
 }
 
+/* a line the keyboard can select (sliders take only the mouse) */
+static bool
+opt_selectable(int row)
+{
+    return row >= 0 && row < (int) NUM_OPTS && optlist[row].o_putfunc != put_slider;
+}
+
+/* a line changed by typing, or by the Save As dialog */
+static bool
+opt_is_text(OPTION *op)
+{
+    return op->o_putfunc == put_str;
+}
+
 /*
  * option_mouse:
  *	The mouse moved, clicked or wheeled on the options screen.  The
- *	hovered line gets a highlight; a click toggles a True/False option,
- *	cycles the inventory style, sets a slider (dragging works too), or
- *	moves the prompt to a text option so it can be typed.  Returns a key
- *	to hand to the current prompt ('\n' to finish it for a move), or 0.
+ *	hovered line gets a highlight; a click toggles a True/False option
+ *	or cycles the inventory style; pressing or dragging on a slider's
+ *	bar sets it and the wheel nudges it.  Clicking a text option (on
+ *	release, so the Save As dialog never swallows the button-up) sets
+ *	opt_jump and returns '\n', which ends any typing in progress; the
+ *	menu then changes that option.  Otherwise returns 0.
  */
 static char
 option_mouse()
 {
     OPTION *hit = NULL;
-    int row, col, down, wheel, oy, ox, bar, hover = -1, id, click, index;
+    int row, col, down, wheel, oy, ox, bar, hover = -1, id, click, release, index;
     char key = 0;
 
     getyx(hw, oy, ox);
     rogue_text_mouse(&row, &col, &down, &wheel);
     click = down && !opt_was_down;
+    release = !down && opt_was_down;
     opt_was_down = down;
     if (row >= 0 && row < (int) NUM_OPTS && col >= 0 && col <= opt_line_end(&optlist[row]) + 1)
 	hit = &optlist[row];
     index = hit != NULL ? (int)(hit - optlist) : -1;
+    if (click)
+	opt_press_row = index;
 
     if (hit != NULL && hit->o_putfunc == put_slider)
     {
@@ -396,30 +414,29 @@ option_mouse()
 		    col >= bar + SLIDER_STEPS ? 100 : (col - bar + 1) * 100 / SLIDER_STEPS;
 	if (down && hover >= 0)
 	    slider_change(id, hover);
-	else if (click && index != opt_current)
-	    key = '\n', opt_jump = index;	/* keyboard-edit this slider */
 	if (wheel != 0)
 	    slider_change(id, slider_get(id) + wheel * 5);
     }
-    else if (hit != NULL && click)
+    else if (hit != NULL && click && hit->o_putfunc == put_bool)
     {
-	if (hit->o_putfunc == put_bool)
-	{
-	    *(bool *) hit->o_opt = !*(bool *) hit->o_opt;
-	    if (hit->o_opt == &see_floor)
-		sync_sf();
-	    opt_redraw_value(hit);
-	}
-	else if (hit->o_putfunc == put_inv_t)
-	{
-	    inv_type = (inv_type + 1) % (INV_CLEAR + 1);
-	    opt_redraw_value(hit);
-	}
-	else if (index != opt_current)		/* text: go and type it */
-	    key = '\n', opt_jump = index;
+	*(bool *) hit->o_opt = !*(bool *) hit->o_opt;
+	if (hit->o_opt == &see_floor)
+	    sync_sf();
+	opt_redraw_value(hit);
     }
+    else if (hit != NULL && click && hit->o_putfunc == put_inv_t)
+    {
+	inv_type = (inv_type + 1) % (INV_CLEAR + 1);
+	opt_redraw_value(hit);
+    }
+    else if (hit != NULL && release && opt_press_row == index && opt_is_text(hit)
+	     && !(opt_editing && index == opt_current))
+	key = '\n', opt_jump = index;
+    if (release)
+	opt_press_row = -1;
 
-    /* slider hover hint, then the highlight band */
+    /* slider hover hint, then the highlight band (the selected line
+       keeps it while the mouse is elsewhere) */
     if (slider_hover >= 0 && slider_hover != index)
 	draw_slider_line(&optlist[slider_hover], -1);
     slider_hover = hit != NULL && hit->o_putfunc == put_slider ? index : -1;
@@ -427,6 +444,8 @@ option_mouse()
 	draw_slider_line(hit, down ? -1 : hover);
     if (hit != NULL)
 	rogue_text_highlight(index, 0, opt_line_end(hit) + (slider_hover >= 0 ? 15 : 0));
+    else if (opt_selectable(opt_current))
+	rogue_text_highlight(opt_current, 0, opt_line_end(&optlist[opt_current]));
     else
 	rogue_text_highlight(-1, 0, 0);
     wmove(hw, oy, ox);
@@ -437,7 +456,7 @@ option_mouse()
 /*
  * opt_readchar:
  *	readchar() for the options screen: handles mouse events itself
- *	and returns only real keys (or '\n' when a click moves the prompt).
+ *	and returns only real keys (or '\n' when a text option is clicked).
  */
 static char
 opt_readchar()
@@ -449,12 +468,136 @@ opt_readchar()
 	    return c;
     return c;
 }
+
+/* show which line is selected */
+static void
+opt_select(int row)
+{
+    opt_current = row;
+    rogue_text_highlight(row, 0, opt_line_end(&optlist[row]));
+    wmove(hw, row, opt_value_col(&optlist[row]));
+    wrefresh(hw);
+}
+
+/*
+ * opt_activate:
+ *	Change one option (Enter, or a click on a text option), then stay
+ *	on it.  True/False flips, the inventory style cycles, "Save file"
+ *	opens the Save As dialog, and the other text options are typed in
+ *	place (Enter keeps the new text; Esc or Enter alone keeps the old).
+ */
+static void
+opt_activate(int row)
+{
+    OPTION *op = &optlist[row];
+
+    opt_select(row);
+    if (op->o_putfunc == put_bool)
+    {
+	*(bool *) op->o_opt = !*(bool *) op->o_opt;
+	if (op->o_opt == &see_floor)
+	    sync_sf();
+    }
+    else if (op->o_putfunc == put_inv_t)
+	inv_type = (inv_type + 1) % (INV_CLEAR + 1);
+    else if (op->o_opt == (void *) file_name)
+	rogue_choose_save_file(file_name, MAXSTR);
+    else if (opt_is_text(op))
+    {
+	char old[MAXSTR];
+
+	strcpy(old, (char *) op->o_opt);
+	wmove(hw, row, opt_value_col(op));
+	wclrtoeol(hw);
+	opt_editing = TRUE;
+	if (get_str(op->o_opt, hw) == QUIT)
+	    strcpy((char *) op->o_opt, old);
+	opt_editing = FALSE;
+    }
+    opt_redraw_value(op);
+    opt_select(row);
+}
+
+/*
+ * opt_menu:
+ *	The options screen as a menu.  j/k or the arrows move between the
+ *	lines (sliders are skipped: they take the mouse), Enter changes the
+ *	selected option, T/F and O/S/C set one directly, and Esc, Space or
+ *	Q leaves.  Clicks are handled in option_mouse.
+ */
+static void
+opt_menu()
+{
+    int cur = 0, row, step;
+    char c;
+
+    wmove(hw, (int) NUM_OPTS + 1, 0);
+    waddstr(hw, "Click an option to change it; drag a bar or turn the wheel over it.\n");
+    waddstr(hw, "Keys: j/k to move, Enter to change, Esc or Space when done.");
+    for (;;)
+    {
+	opt_select(cur);
+	opt_jump = -1;
+	c = opt_readchar();
+	if (opt_jump >= 0)		/* a text option was clicked */
+	{
+	    while (opt_jump >= 0)	/* (another click can end its typing) */
+	    {
+		cur = opt_jump;
+		opt_jump = -1;
+		opt_activate(cur);
+	    }
+	    continue;
+	}
+	step = 0;
+	switch (c)
+	{
+	    case ESCAPE: case ' ': case 'q': case 'Q':
+		return;
+	    case 'k': case 'K': case '-':
+		step = -1;
+	    when 'j': case 'J': case '+':
+		step = 1;
+	    when '\n': case '\r':
+		opt_activate(cur);
+		while (opt_jump >= 0)
+		{
+		    cur = opt_jump;
+		    opt_jump = -1;
+		    opt_activate(cur);
+		}
+	    otherwise:
+		if (c == '\0')
+		    break;
+		if (optlist[cur].o_putfunc == put_bool && strchr("tTfF", c) != NULL)
+		{
+		    *(bool *) optlist[cur].o_opt = c == 't' || c == 'T';
+		    if (optlist[cur].o_opt == &see_floor)
+			sync_sf();
+		    opt_redraw_value(&optlist[cur]);
+		}
+		else if (optlist[cur].o_putfunc == put_inv_t && strchr("oOsScC", c) != NULL)
+		{
+		    inv_type = c == 'o' || c == 'O' ? INV_OVER :
+			       c == 's' || c == 'S' ? INV_SLOW : INV_CLEAR;
+		    opt_redraw_value(&optlist[cur]);
+		}
+	}
+	for (row = cur + step; step != 0 && row >= 0 && row < (int) NUM_OPTS; row += step)
+	    if (opt_selectable(row))
+	    {
+		cur = row;
+		break;
+	    }
+    }
+}
 #endif
 
 /*
  * get_slider:
- *	Adjust a volume with the arrow keys (or h/l; H/L for big steps),
- *	or with the mouse.  Changes are heard immediately.
+ *	Adjust a volume with the arrow keys (or h/l; H/L for big steps).
+ *	Changes are heard immediately.  Only for screens without a mouse:
+ *	with one, sliders take the mouse alone (see option_mouse).
  */
 int
 get_slider(void *vp, WINDOW *win)
@@ -466,9 +609,6 @@ get_slider(void *vp, WINDOW *win)
     for (op = optlist; op->o_opt != vp; op++)
 	continue;
     getyx(win, oy, ox);
-#ifdef OPT_MOUSE
-    slider_active = (int)(op - optlist);
-#endif
     for (;;)
     {
 	draw_slider_line(op, -1);
@@ -499,9 +639,6 @@ get_slider(void *vp, WINDOW *win)
 	    slider_change(id, slider_get(id) + step);
     }
 done:
-#ifdef OPT_MOUSE
-    slider_active = -1;
-#endif
     wmove(win, oy, ox);
     put_slider(vp);
     wclrtoeol(win);

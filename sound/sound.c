@@ -109,6 +109,7 @@ static int           amb_tier_now = -1;     /* -1 = off; audio thread reads */
 static long          amb_countdown;         /* frames to next one-shot */
 static int           amb_volume = 60;       /* 0..100 */
 static int           music_volume = 40;     /* 0..100 */
+static int           fx_volume = 100;       /* 0..100, event sounds */
 static unsigned long amb_rng = 0x6C078965UL;
 
 typedef struct {
@@ -548,7 +549,7 @@ mix(short *out, int frames)
 {
     static long acc[2048 * 2];
     int  i, v, chunk;
-    long vol, avol, mvol;
+    long vol, avol, mvol, fvol;
 
     while (frames > 0) {
         chunk = frames > 2048 ? 2048 : frames;
@@ -557,6 +558,7 @@ mix(short *out, int frames)
         vol = enabled ? master : 0;
         avol = amb_volume;              /* applied on top of master */
         mvol = music_volume;
+        fvol = fx_volume;
         amb_tick_locked(chunk);
         mix_beds_locked(acc, chunk, avol);
         music_render(acc, chunk, (int)mvol);
@@ -565,8 +567,8 @@ mix(short *out, int frames)
             long gl, gr;
             if (vc->smp == NULL)
                 continue;
-            gl = vc->ambient ? vc->gain_l * avol / 100 : vc->gain_l;
-            gr = vc->ambient ? vc->gain_r * avol / 100 : vc->gain_r;
+            gl = vc->gain_l * (vc->ambient ? avol : fvol) / 100;
+            gr = vc->gain_r * (vc->ambient ? avol : fvol) / 100;
             i = 0;
             if (vc->delay > 0) {            /* scheduled for later */
                 if (vc->delay >= chunk) {
@@ -843,6 +845,8 @@ snd_load_settings(const char *path)
             snd_set_ambience_volume(v);
         else if (sscanf(line, " music = %d", &v) == 1)
             snd_set_music_volume(v);
+        else if (sscanf(line, " effects = %d", &v) == 1)
+            snd_set_effects_volume(v);
     }
     fclose(fp);
     return 1;
@@ -855,8 +859,8 @@ snd_save_settings(const char *path)
 
     if ((fp = fopen(path, "w")) == NULL)
         return 0;
-    fprintf(fp, "# Rogue sound settings (0-100)\nvolume=%d\nambience=%d\nmusic=%d\n",
-            master, amb_volume, music_volume);
+    fprintf(fp, "# Rogue sound settings (0-100)\nvolume=%d\neffects=%d\nambience=%d\nmusic=%d\n",
+            master, fx_volume, amb_volume, music_volume);
     return fclose(fp) == 0;
 }
 
@@ -882,6 +886,18 @@ int
 snd_get_music_volume(void)
 {
     return music_volume;
+}
+
+void
+snd_set_effects_volume(int volume)
+{
+    fx_volume = volume < 0 ? 0 : volume > 100 ? 100 : volume;
+}
+
+int
+snd_get_effects_volume(void)
+{
+    return fx_volume;
 }
 
 void
