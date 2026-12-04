@@ -29,6 +29,7 @@ struct display_sighting {
 };
 
 struct display_status {
+    unsigned lamp_tiles; /* 3x3 around the hero, in row-major order */
     int actor_count;
     struct display_actor {
         uintptr_t id;

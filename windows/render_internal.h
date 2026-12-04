@@ -40,6 +40,7 @@ void animation_changed(void);
 int effects_active(ULONGLONG now);
 struct actor_motion next_motion(const struct actor_motion *old, int row, int col, ULONGLONG now);
 void update_actor_motion(const struct display_status *hud, int hero_row, int hero_col);
+void release_lamp(void);
 void draw_actors(HDC dc, struct grid_layout grid, int baseline);
 void draw_combat(HDC dc, struct grid_layout grid, const TEXTMETRICW *font);
 enum { item_icon_pixels = 32 };

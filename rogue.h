@@ -597,6 +597,7 @@ void	hit(char *er, char *ee, bool noend, const coord *target, const coord *sourc
 void	horiz(struct room *rp, int starty);
 void	leave_room(coord *cp);
 void	lengthen(void (*func)(), int xtime);
+bool    lamp_reaches(int y, int x);
 void	look(bool wakeup);
 int	hit_monster(int y, int x, THING *obj);
 void	identify();

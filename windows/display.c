@@ -1096,6 +1096,7 @@ void display_close(void)
         rogue_clear_combat();
         rogue_clear_shots();
         view.player_row = view.player_col = -1;
+        release_lamp();
         DestroyWindow(window);
         window = NULL;
     }

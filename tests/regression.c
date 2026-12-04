@@ -113,6 +113,39 @@ static int music_style_check(void)
     return 0;
 }
 
+static int lamplight_check(void)
+{
+    initscr();
+    hero.y = 10;
+    hero.x = 20;
+    max_hp = pstats.s_hpt = 12;
+    for (int y = 9; y <= 11; ++y)
+        for (int x = 19; x <= 21; ++x) chat(y, x) = FLOOR;
+    CHECK(lamp_reaches(9,19) && !lamp_reaches(10,22));
+    flat(10,21) |= F_PASS;
+    CHECK(!lamp_reaches(10,21));
+    chat(10,20) = DOOR;
+    CHECK(lamp_reaches(10,21));
+    chat(10,21) = '|';
+    chat(9,20) = '-';
+    flat(9,21) |= F_PASS;
+    CHECK(!lamp_reaches(9,21));
+    unsigned char *lit = malloc(frame_bytes), *blind = malloc(frame_bytes);
+    CHECK(lit && blind && screen_capture_frame(lit));
+    player.t_flags |= ISBLIND;
+    CHECK(screen_capture_frame(blind));
+    int w = frame_width / (COLS + sidebar_columns), h = frame_height / (LINES + 1);
+    int left = (frame_width - COLS*w + sidebar_columns*w)/2;
+    int top = (frame_height - (LINES+1)*h)/2;
+    int west = 3*((top+hero.y*h+h/2)*frame_width + left+(hero.x-1)*w+w/2);
+    int blocked = west + 3*(2*w - h*frame_width);
+    CHECK(lit[west+2] > blind[west+2] && !memcmp(lit+blocked, blind+blocked, 3));
+    free(lit);
+    free(blind);
+    endwin();
+    return 0;
+}
+
 static int motion_check(void)
 {
     struct actor_motion idle = next_motion(NULL, 4, 5, 100);
@@ -385,6 +418,7 @@ static int autosearch_check(void)
 int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
+    if (!strcmp(argv[1], "lamplight")) return lamplight_check();
     if (!strcmp(argv[1], "save-confirm")) return save_confirm_check();
     if (!strcmp(argv[1], "music-style")) return music_style_check();
     if (!strcmp(argv[1], "room-walls")) return room_wall_check();

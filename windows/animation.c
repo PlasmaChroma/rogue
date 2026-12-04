@@ -36,6 +36,67 @@ static void offset_motion(RECT *bounds, struct actor_motion m, ULONGLONG now)
     OffsetRect(bounds, (int)((m.from_col - m.col) * remaining * (bounds->right - bounds->left)),
                        (int)((m.from_row - m.row) * remaining * (bounds->bottom - bounds->top)));
 }
+/* Premultiplied amber falloff, reused at every zoom and animation frame. */
+enum { lamp_size = 96 };
+static HDC lamp_dc;
+static HBITMAP lamp_bitmap;
+
+void release_lamp(void)
+{
+    if (lamp_dc) DeleteDC(lamp_dc);
+    if (lamp_bitmap) DeleteObject(lamp_bitmap);
+    lamp_dc = NULL;
+    lamp_bitmap = NULL;
+}
+
+static int prepare_lamp(HDC dc)
+{
+    if (lamp_dc) return 1;
+    BITMAPINFO info = {0};
+    info.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), lamp_size, -lamp_size, 1, 32};
+    void *bits = NULL;
+    lamp_dc = CreateCompatibleDC(dc);
+    lamp_bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!lamp_dc || !lamp_bitmap || !SelectObject(lamp_dc, lamp_bitmap)) {
+        release_lamp();
+        return 0;
+    }
+    uint32_t *pixels = bits;
+    for (int y = 0; y < lamp_size; ++y) {
+        for (int x = 0; x < lamp_size; ++x) {
+            double dx = (2*x + 1.0) / lamp_size - 1;
+            double dy = (2*y + 1.0) / lamp_size - 1;
+            double fade = 1 - dx*dx - dy*dy;
+            unsigned alpha = fade > 0 ? (unsigned)(48 * fade * fade) : 0;
+            pixels[y*lamp_size + x] = (alpha << 24) | (alpha << 16) |
+                ((alpha * 183 / 255) << 8) | (alpha * 75 / 255);
+        }
+    }
+    return 1;
+}
+
+static void draw_lamplight(HDC dc, struct grid_layout grid, ULONGLONG now)
+{
+    unsigned mask = current_view->status.lamp_tiles;
+    if (!mask || !prepare_lamp(dc)) return;
+    int w = grid.width, h = grid.height;
+    int left = grid.left + (current_view->player_col - 1) * w;
+    int top = grid.top + (current_view->player_row - 1) * h;
+    int saved = SaveDC(dc);
+    if (!saved) return;
+    IntersectClipRect(dc, left, top, left + 3*w, top + 3*h);
+    for (int i = 0; i < 9; ++i) {
+        if (mask & (1u << i)) continue;
+        int x = left + (i%3)*w, y = top + (i/3)*h;
+        ExcludeClipRect(dc, x, y, x+w, y+h);
+    }
+    RECT origin = {left, top, left+w, top+h};
+    offset_motion(&origin, hero_motion, now);
+    GdiAlphaBlend(dc, origin.left, origin.top, 3*w, 3*h, lamp_dc, 0, 0, lamp_size, lamp_size,
+                  (BLENDFUNCTION){AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+    RestoreDC(dc, saved);
+}
+
 enum { combat_capacity = 24, combat_lifetime_ms = 850 };
 static struct combat_popup {
     ULONGLONG started;
@@ -415,6 +476,7 @@ void draw_actors(HDC dc, struct grid_layout grid, int baseline)
                 }
             }
         }
+        draw_lamplight(dc, grid, motion_now);
         draw_shots(dc, grid, baseline);
     }
     if (player_cell_visible()) {

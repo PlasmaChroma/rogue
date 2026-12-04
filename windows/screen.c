@@ -435,6 +435,12 @@ static void snapshot_status(struct display_status *status)
         .xp_next = e_levels[xp_index],
         .swap_weapon = weapon_swap_slot()
     };
+    if (!on(player, ISBLIND)) {
+        for (int i = 0; i < 9; ++i) {
+            if (lamp_reaches(hero.y + i/3 - 1, hero.x + i%3 - 1))
+                status->lamp_tiles |= 1u << i;
+        }
+    }
     snapshot_inventory(status);
     snapshot_sightings(status);
 }
