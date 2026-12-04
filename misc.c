@@ -561,31 +561,18 @@ spread(int nm)
 }
 
 /*
- * call_it:
- *	Call an object something after use.
+ * Remember a visible clue until the item type is identified. A player can
+ * still supply a different nickname with the call command.
  */
-
 void
-call_it(struct obj_info *info)
+remember_item_effect(struct obj_info *info, const char *clue)
 {
-    if (info->oi_know)
-    {
-	if (info->oi_guess)
-	{
-	    free(info->oi_guess);
-	    info->oi_guess = NULL;
-	}
-    }
-    else if (!info->oi_guess)
-    {
-	msg(terse ? "call it: " : "what do you want to call it? ");
-	if (get_str(prbuf, stdscr) == NORM)
-	{
-	    if (info->oi_guess != NULL)
-		free(info->oi_guess);
-	    info->oi_guess = malloc((unsigned int) strlen(prbuf) + 1);
-	    strcpy(info->oi_guess, prbuf);
-	}
+    if (info->oi_know) {
+        free(info->oi_guess);
+        info->oi_guess = NULL;
+    } else if (clue && !info->oi_guess) {
+        info->oi_guess = malloc(strlen(clue) + 1);
+        if (info->oi_guess) strcpy(info->oi_guess, clue);
     }
 }
 

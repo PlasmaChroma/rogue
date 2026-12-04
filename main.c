@@ -75,7 +75,19 @@ main(int argc, char **argv, char **envp)
 	dnum = lowtime + md_getpid();
     seed = dnum;
 
+#ifdef ROGUE_WIN_SCREEN
+    /* Score-only launches bypass the run picker and never touch checkpoints. */
+    if ((argc == 2 && !strcmp(argv[1], "-s")) ||
+        (argc == 3 && !strcmp(argv[1], "-s") && !_stricmp(argv[2], "campaign"))) {
+        selected_mode = argc == 3 ? MODE_CAMPAIGN : MODE_CLASSIC;
+        open_score();
+        noscore = TRUE;
+        score(0, -1, 0);
+        return 0;
+    }
+#else
     open_score();
+#endif
 
 	/* 
      * Drop setuid/setgid after opening the scoreboard file. 
@@ -91,14 +103,20 @@ main(int argc, char **argv, char **envp)
 
     if (argc == 2)
     {
+#ifndef ROGUE_WIN_SCREEN
 	if (strcmp(argv[1], "-s") == 0)
 	{
 	    noscore = TRUE;
 	    score(0, -1, 0);
 	    exit(0);
 	}
-	else if (strcmp(argv[1], "-d") == 0)
+	else
+#endif
+        if (strcmp(argv[1], "-d") == 0)
 	{
+#ifdef ROGUE_WIN_SCREEN
+            open_score();
+#endif
 	    dnum = rnd(100);	/* throw away some rnd()s to break patterns */
 	    while (--dnum)
 		rnd(100);
@@ -121,6 +139,7 @@ main(int argc, char **argv, char **envp)
 #ifdef ROGUE_WIN_SCREEN
     if (!choose_game_mode(home, file_name, MAXSTR))
         return 0;
+    open_score();
     bool resume = prepare_close_save();
     if (argc == 2 && strcmp(argv[1], "-n") == 0 && resume) {
         rogue_console_prompt("This mode has a checkpoint. Resume and quit that run before starting another.");
@@ -154,11 +173,6 @@ main(int argc, char **argv, char **envp)
     initscr();				/* Start up cursor package */
     init_probs();			/* Set up prob tables for objects */
     init_player();
-#ifdef ROGUE_WIN_SCREEN
-    pstats.s_hpt += campaign_health_bonus();
-    max_hp += campaign_health_bonus();
-    food_left += campaign_food_bonus();
-#endif			/* Set up initial player stats */
     init_names();			/* Set up names of scrolls */
     init_colors();			/* Set up colors of potions */
     init_stones();			/* Set up stone settings of rings */
@@ -316,10 +330,6 @@ playit()
     apply_play_options(getenv("ROGUEOPTS"));
 
 
-#ifdef ROGUE_WIN_SCREEN
-    if (selected_mode == MODE_CAMPAIGN)
-        noscore = TRUE;
-#endif
     oldpos = hero;
     oldrp = roomin(&hero);
 #ifdef ROGUE_WIN_SCREEN

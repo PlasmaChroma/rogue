@@ -250,7 +250,33 @@ static void scroll_history(HWND hwnd, int key)
     }
 }
 
-void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeon_tile)
+/* Rogue stores all four corners as '-'. Turn at the end of a visible
+ * horizontal run when a vertical wall or doorway continues above or below. */
+void draw_room_wall(HDC dc, RECT bounds, int glyph, int north, int south, int west, int east, COLORREF color)
+{
+    int cx = (bounds.left + bounds.right) / 2;
+    int cy = (bounds.top + bounds.bottom) / 2;
+    int weight = max(1, min(bounds.right - bounds.left, bounds.bottom - bounds.top) / 7);
+    int x = cx - weight / 2, y = cy - weight / 2;
+    int left = west == '-' || west == '+', right = east == '-' || east == '+';
+    int up = north == '|' || north == '+', down = south == '|' || south == '+';
+    int corner = glyph == '-' && left != right && up != down;
+    HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
+    COLORREF old = SetDCBrushColor(dc, color);
+    if (glyph == '-') {
+        RECT horizontal = {corner && !left ? x : bounds.left, y,
+                           corner && !right ? x + weight : bounds.right, y + weight};
+        FillRect(dc, &horizontal, brush);
+    }
+    if (glyph == '|' || corner) {
+        RECT vertical = {x, corner && !up ? y : bounds.top, x + weight,
+                         corner && !down ? y + weight : bounds.bottom};
+        FillRect(dc, &vertical, brush);
+    }
+    SetDCBrushColor(dc, old);
+}
+
+void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeon_tile, int row, int col)
 {
     WCHAR glyph = (WCHAR)(cell & A_CHARTEXT);
     int standout_cell = (cell & A_STANDOUT) != 0;
@@ -269,6 +295,16 @@ void draw_cell(HDC dc, RECT bounds, int baseline, chtype cell, int dungeon_tile)
     }
     SetTextColor(dc, text_color);
     SetBkColor(dc, fill_color);
+    if (ROGUE_CONNECTED_WALLS && dungeon_tile && (glyph == '-' || glyph == '|')) {
+        const chtype *tile = view.frame + row * view.cols + col;
+        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &bounds, NULL, 0, NULL);
+        draw_room_wall(dc, bounds, glyph,
+            row > 1 ? tile[-view.cols] & A_CHARTEXT : 0,
+            row < view.rows - 2 ? tile[view.cols] & A_CHARTEXT : 0,
+            col > 0 ? tile[-1] & A_CHARTEXT : 0,
+            col < view.cols - 1 ? tile[1] & A_CHARTEXT : 0, text_color);
+        return;
+    }
     ExtTextOutW(dc, bounds.left, bounds.top + baseline, ETO_OPAQUE | ETO_CLIPPED,
                 &bounds, &glyph, 1, NULL);
 }
@@ -477,6 +513,26 @@ static void draw_mouse_look(HDC dc, struct grid_layout grid, int baseline)
     ExtTextOutA(dc, label_left, top + baseline, ETO_CLIPPED, &bounds, depth, length, NULL);
     bounds.right = max(bounds.left, label_left - grid.width);
 
+    int hovered = view.tracking_mouse ? inventory_at(grid, view.mouse) : -1;
+    if (hovered >= 0) {
+        const struct display_item *item = &view.status.items[hovered];
+        const char *text = screen_inventory_look(item->slot);
+        if (text && bounds.right > bounds.left) {
+            /* Grow upward from the Look line for long names and equipment notes. */
+            UINT alignment = SetTextAlign(dc, TA_LEFT | TA_TOP | TA_NOUPDATECP);
+            UINT format = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
+            RECT measured = bounds;
+            int height = DrawTextA(dc, text, -1, &measured, format | DT_CALCRECT);
+            bounds.top = max(grid.top, bounds.bottom - max(height, grid.height));
+            SetDCBrushColor(dc, background);
+            FillRect(dc, &bounds, (HBRUSH)GetStockObject(DC_BRUSH));
+            SetTextColor(dc, item_color(item->glyph, foreground));
+            DrawTextA(dc, text, -1, &bounds, format);
+            SetTextAlign(dc, alignment);
+        }
+        return;
+    }
+
     int index = hover_index;
     if (index < 0)
         return;
@@ -575,7 +631,7 @@ static void paint_game(HDC dc, RECT client, int aiming)
                               col >= highlight_col0 && col <= highlight_col1 ?
                               hover_background : background;
             if (!is_player && cell != ' ')
-                draw_cell(dc, bounds, baseline, cell, show_status && row > 0);
+                draw_cell(dc, bounds, baseline, cell, show_status && row > 0, row, col);
             if (!console_visible && !is_player && cursor_visible &&
                 cursor_row == row && cursor_col == col) {
                 bounds.top = bounds.bottom - 2;

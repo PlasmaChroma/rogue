@@ -11,6 +11,6 @@ target_compile_definitions(rogue_regression PRIVATE main=rogue_game_main
     $<TARGET_PROPERTY:rogue,COMPILE_DEFINITIONS>)
 target_link_libraries(rogue_regression PRIVATE $<TARGET_PROPERTY:rogue,LINK_LIBRARIES>)
 set_target_properties(rogue_regression PROPERTIES C_STANDARD 17 CXX_STANDARD 17)
-foreach(check save-destination restore-name motion autosearch picker direction-arrows sidebar-scroll)
+foreach(check save-confirm music-style room-walls item-naming perk-overflow perk-cap classic-scores campaign-scores save-destination restore-name motion autosearch picker direction-arrows sidebar-scroll)
     add_test(NAME ${check} COMMAND rogue_regression ${check})
 endforeach()

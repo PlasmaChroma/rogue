@@ -61,6 +61,8 @@ quaff()
     THING *obj, *tp, *mp;
     bool discardit = FALSE;
     bool show, trip;
+    const char *clue = NULL;
+    str_t previous_strength;
 
     obj = get_item("quaff", POTION);
     /*
@@ -90,6 +92,7 @@ quaff()
     {
 	case P_CONFUSE:
 	    do_pot(P_CONFUSE, !trip);
+            clue = "disorientation";
 	when P_POISON:
 	    pot_info[P_POISON].oi_know = TRUE;
 	    if (ISWEARING(R_SUSTSTR))
@@ -116,6 +119,8 @@ quaff()
 	    if (!turn_see(FALSE))
 		msg("you have a %s feeling for a moment, then it passes",
 		    choose_str("normal", "strange"));
+            else
+                clue = "reveals monsters";
 	when P_TFIND:
 	    /*
 	     * Potion of magic detection.  Show the potions and scrolls
@@ -168,6 +173,7 @@ quaff()
 	    sprintf(prbuf, "this potion tastes like %s juice", fruit);
 	    show = on(player, CANSEE);
 	    do_pot(P_SEEINVIS, FALSE);
+            clue = on(player, ISBLIND) ? "restores sight" : "fruit juice";
 	    if (!show)
 		invis_on();
 	    sight();
@@ -192,6 +198,7 @@ quaff()
 	    if (add_haste(TRUE))
 		msg("you feel yourself moving much faster");
 	when P_RESTORE:
+            previous_strength = pstats.s_str;
 	    if (ISRING(LEFT, R_ADDSTR))
 		add_str(&pstats.s_str, -cur_ring[LEFT]->o_arm);
 	    if (ISRING(RIGHT, R_ADDSTR))
@@ -203,6 +210,7 @@ quaff()
 	    if (ISRING(RIGHT, R_ADDSTR))
 		add_str(&pstats.s_str, cur_ring[RIGHT]->o_arm);
 	    msg("hey, this tastes great.  It make you feel warm all over");
+            clue = pstats.s_str > previous_strength ? "restores strength" : "warmth";
 	when P_BLIND:
 	    do_pot(P_BLIND, TRUE);
 	when P_LEVIT:
@@ -218,7 +226,7 @@ quaff()
      * Throw the item away
      */
 
-    call_it(&pot_info[obj->o_which]);
+    remember_item_effect(&pot_info[obj->o_which], clue);
 
     if (discardit)
 	discard(obj);

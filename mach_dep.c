@@ -49,6 +49,7 @@
 #ifdef ROGUE_WIN_SCREEN
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "windows/game_mode.h"
 extern char home[];
 #endif
 #include <curses.h>
@@ -137,6 +138,11 @@ init_check()
  *	Open up the score file for future use
  */
 
+#ifdef ROGUE_WIN_SCREEN
+static bool campaign_scores;
+const char *score_mode_name(void) { return campaign_scores ? "Campaign" : "Classic"; }
+#endif
+
 void
 open_score()
 {
@@ -145,9 +151,10 @@ open_score()
     if (scorefile_path[0] == '\0')
     {
 	const char *folder = home;
-	snprintf(scorefile_path, sizeof(scorefile_path), "%s%s", folder, SCOREFILE);
+        campaign_scores = selected_mode == MODE_CAMPAIGN;
+	snprintf(scorefile_path, sizeof(scorefile_path), "%s%s", folder, campaign_scores ? "campaign.scr" : SCOREFILE);
 #ifdef LOCKFILE
-	snprintf(lockfile_path, sizeof(lockfile_path), "%s%s", folder, LOCKFILE);
+	snprintf(lockfile_path, sizeof(lockfile_path), "%s%s", folder, campaign_scores ? "campaign.lck" : LOCKFILE);
 #endif
     }
     char *scorefile = scorefile_path;
@@ -167,7 +174,7 @@ open_score()
     scoreboard = fopen(scorefile, "r+");
 
 #ifdef ROGUE_WIN_SCREEN
-    if (scoreboard == NULL && errno == ENOENT)
+    if (!campaign_scores && scoreboard == NULL && errno == ENOENT)
     {
 	import_legacy_scores();
 	scoreboard = fopen(scorefile, "r+");

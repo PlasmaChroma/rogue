@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "render_internal.h"
+#include "game_mode.h"
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -146,7 +147,7 @@ static void draw_armor_badge(HDC dc, RECT row, int column_width, enum armor_comp
 
 int inventory_at(struct grid_layout grid, POINT point)
 {
-    if (!current_view->command_input || !is_map_visible())
+    if (!is_map_visible())
         return -1;
     RECT panel = sidebar_bounds(grid);
     if (!PtInRect(&panel, point))
@@ -233,7 +234,18 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
     RECT line = {panel.left + grid.width, panel.top, panel.right - grid.width,
                  panel.top + height};
     snprintf(details, sizeof(details), "Character [Level %d]", current_view->status.level);
-    sidebar_text(dc, line, baseline, highlight, details);
+    RECT character = line;
+    if (selected_mode != MODE_NONE) {
+        const char *mode = selected_mode == MODE_CAMPAIGN ? "Campaign" : "Classic";
+        SIZE size;
+        if (GetTextExtentPoint32A(dc, mode, (int)strlen(mode), &size)) {
+            RECT label = line;
+            label.left = label.right - size.cx;
+            sidebar_text(dc, label, baseline, RGB(255, 255, 255), mode);
+            character.right = label.left - grid.width / 2;
+        }
+    }
+    sidebar_text(dc, character, baseline, highlight, details);
     RECT hp = {line.left, line.bottom + 1, line.right, line.bottom + height - 1};
     RECT xp = {hp.left, hp.top + height, hp.right, hp.bottom + height};
     draw_meter(dc, hp, line.bottom + baseline, hp_fraction, FALSE,
@@ -333,8 +345,8 @@ void draw_sidebar(HDC dc, struct grid_layout grid, const TEXTMETRICW *font)
     for (int i = sidebar_offset; i < pack_end; ++i) {
         const struct display_item *item = &current_view->status.items[i];
         OffsetRect(&line, 0, height);
-        const char *prefix = item->equipped == PACK_LEFT_RING ? "Left ring: " :
-                             item->equipped == PACK_RIGHT_RING ? "Right ring: " : "";
+        const char *prefix = item->equipped == PACK_LEFT_RING ? "L: " :
+                             item->equipped == PACK_RIGHT_RING ? "R: " : "";
         int length = snprintf(details, sizeof(details), "%c) %s%s", item->slot, prefix, item->name);
         RECT name = line;
         name.left += 2 * grid.width + grid.width / 2;

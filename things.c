@@ -90,12 +90,8 @@ inv_name(THING *obj, bool drop)
 	    sp = arm_info[which].oi_name;
 	    if (obj->o_flags & ISKNOW)
 	    {
-		sprintf(pb, "%s %s [",
-		    num(a_class[which] - obj->o_arm, 0, ARMOR), sp);
-		if (!terse)
-		    strcat(pb, "protection ");
-		pb = &prbuf[strlen(prbuf)];
-		sprintf(pb, "%d]", 10 - obj->o_arm);
+		sprintf(pb, "%s %s [%d]",
+                    num(a_class[which] - obj->o_arm, 0, ARMOR), sp, 10 - obj->o_arm);
 	    }
 	    else
 		sprintf(pb, "%s", sp);

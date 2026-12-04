@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <io.h>
+#include <fcntl.h>
 #include "windows/checkpoint.h"
 #endif
 #include <curses.h>
@@ -140,6 +141,15 @@ save_game()
 {
 #ifdef ROGUE_WIN_SCREEN
     if (selected_mode != MODE_NONE) {
+        mpos = 0;
+        count = 0;
+        msg("Save and quit? [y/N]");
+        int answer = readchar();
+        msg("");
+        if (answer != 'y' && answer != 'Y') {
+            refresh();
+            return;
+        }
         const char *error = save_on_close();
         if (error) { msg("%s", error); return; }
         my_exit(0);
@@ -358,6 +368,10 @@ restore(char *file, char **envp)
     if (rs_restore_file(inf) != 0)
 	goto incomplete;
 #ifdef ROGUE_WIN_SCREEN
+#ifndef MASTER
+    /* Older Campaign checkpoints disabled scoring solely to protect Classic. */
+    if (selected_mode == MODE_CAMPAIGN) noscore = FALSE;
+#endif
     char trailer[sizeof(swap_save_tag)];
     if (checkpoint.game) {
         if (ftell(inf) != checkpoint.game_end) goto incomplete;
@@ -459,18 +473,15 @@ encwrite(char *start, size_t size, FILE *outf)
  * encread:
  *	Perform an encrypted read
  */
-size_t
-encread(char *start, size_t size, FILE *inf)
+static void
+decode_bytes(char *start, size_t size)
 {
     char *e1, *e2, fb;
     int temp;
-    size_t read_size;
     extern char statlist[];
 
     fb = 0;
 
-    read_size = fread(start, 1, size, inf);
-    size = read_size;
 
     e1 = encstr;
     e2 = statlist;
@@ -486,8 +497,39 @@ encread(char *start, size_t size, FILE *inf)
 	    e2 = statlist;
     }
 
-    return(read_size);
+
 }
+
+size_t
+encread(char *start, size_t size, FILE *inf)
+{
+    size_t bytes_read = fread(start, 1, size, inf);
+    decode_bytes(start, bytes_read);
+    return bytes_read;
+}
+
+#ifdef ROGUE_WIN_SCREEN
+/* Historical Windows scores expand LF to CRLF. Undo that translation while
+ * treating an encrypted 0x1a as data, even when it occurs inside a name. */
+static size_t read_score_field(char *dst, size_t size, FILE *fp)
+{
+    size_t n = 0;
+    while (n < size) {
+        int ch = fgetc(fp);
+        if (ch == EOF) break;
+        if (ch == '\r') {
+            int next_byte = fgetc(fp);
+            if (next_byte == '\n') ch = next_byte;
+            else if (next_byte != EOF) ungetc(next_byte, fp);
+        }
+        dst[n++] = (char)ch;
+    }
+    decode_bytes(dst, n);
+    return n;
+}
+#else
+#define read_score_field encread
+#endif
 
 static char scoreline[100];
 /*
@@ -498,23 +540,29 @@ void
 rd_score(SCORE *top_ten)
 {
     unsigned int i;
-
-	if (scoreboard == NULL)
-		return;
-
-	rewind(scoreboard); 
-
-	for(i = 0; i < numscores; i++)
+    if (!scoreboard) return;
+    rewind(scoreboard);
+#ifdef ROGUE_WIN_SCREEN
+    int old_mode = _setmode(_fileno(scoreboard), _O_BINARY);
+    if (old_mode == -1) return;
+#endif
+    for (i = 0; i < numscores; ++i)
     {
-        encread(top_ten[i].sc_name, MAXSTR, scoreboard);
-        encread(scoreline, 100, scoreboard);
+        if (read_score_field(top_ten[i].sc_name, MAXSTR, scoreboard) != MAXSTR ||
+            read_score_field(scoreline, sizeof scoreline, scoreboard) != sizeof scoreline)
+            break;
+        scoreline[sizeof scoreline - 1] = 0;
         sscanf(scoreline, " %u %d %u %hu %d %x \n",
             &top_ten[i].sc_uid, &top_ten[i].sc_score,
             &top_ten[i].sc_flags, &top_ten[i].sc_monster,
             &top_ten[i].sc_level, &top_ten[i].sc_time);
     }
 
-	rewind(scoreboard); 
+    rewind(scoreboard);
+#ifdef ROGUE_WIN_SCREEN
+    _setmode(_fileno(scoreboard), old_mode);
+#endif
+
 }
 
 /*

@@ -20,6 +20,8 @@ add_executable(rogue WIN32
 set_target_properties(rogue PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
 target_include_directories(rogue PRIVATE windows sound)
+option(ROGUE_CONNECTED_WALLS "Draw graphical lines and elbows for room walls" OFF)
+target_compile_definitions(rogue PRIVATE ROGUE_CONNECTED_WALLS=$<BOOL:${ROGUE_CONNECTED_WALLS}>)
 target_compile_definitions(rogue PRIVATE ROGUE_WIN_SCREEN ROGUE_SOUND _CRT_SECURE_NO_WARNINGS
     ALLSCORES SCOREFILE="rogue.scr" LOCKFILE="rogue.lck")
 target_link_libraries(rogue PRIVATE user32 gdi32 advapi32 shfolder ws2_32 winmm comdlg32)

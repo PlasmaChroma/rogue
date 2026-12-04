@@ -317,6 +317,23 @@ static enum inventory_group inventory_group_for(THING *item, enum display_equipm
     return slot == PACK_ITEM ? PACK_CONTENTS : OTHER_EQUIPPED;
 }
 
+const char *screen_inventory_look(char slot)
+{
+    static char label[sizeof("Look: ") + MAXSTR];
+    for (THING *item = pack; item; item = next(item)) {
+        if (item->o_packch != slot) continue;
+        char scratch[2 * MAXSTR];
+        memcpy(scratch, prbuf, sizeof scratch);
+        bool previous = inv_describe;
+        inv_describe = TRUE;
+        snprintf(label, sizeof label, "Look: %s", inv_name(item, FALSE));
+        inv_describe = previous;
+        memcpy(prbuf, scratch, sizeof scratch);
+        return label;
+    }
+    return NULL;
+}
+
 static void snapshot_inventory(struct display_status *status)
 {
     int current_armor_class = cur_armor != NULL ? cur_armor->o_arm : pstats.s_arm;

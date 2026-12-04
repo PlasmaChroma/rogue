@@ -6,6 +6,8 @@
 #include <string.h>
 #include "windows/render_internal.h"
 #include "rogue.h"
+#include "sound.h"
+#include "score.h"
 #include "windows/mode_picker.h"
 #include "windows/checkpoint.h"
 #undef main
@@ -14,6 +16,102 @@ extern char version[];
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #condition); return 1; \
 } } while (0)
+
+static int scoreboard_check(int campaign)
+{
+    char dir[96];
+    snprintf(dir, sizeof dir, "rogue-scores-%lu", GetCurrentProcessId());
+    CHECK(_mkdir(dir) == 0 && _chdir(dir) == 0);
+    strcpy(home, ".\\");
+    const char *other = campaign ? "rogue.scr" : "campaign.scr";
+    FILE *fp = fopen(other, "wb");
+    CHECK(fp && fputs("untouched", fp) >= 0 && fclose(fp) == 0);
+    selected_mode = campaign ? MODE_CAMPAIGN : MODE_CLASSIC;
+    open_score();
+    CHECK(scoreboard && fgetc(scoreboard) == EOF);
+    SCORE *entries = calloc(numscores, sizeof *entries);
+    CHECK(entries);
+    entries[0].sc_score = 789;
+    strcpy(entries[0].sc_name, "Player");
+    wr_score(entries);
+    selected_mode = MODE_NONE; /* Settlement precedes the leaderboard display. */
+    CHECK(!strcmp(score_mode_name(), campaign ? "Campaign" : "Classic"));
+    entries[0].sc_score = 0;
+    rd_score(entries);
+    CHECK(entries[0].sc_score == 789);
+    free(entries);
+    fclose(scoreboard);
+    scoreboard = NULL;
+    fp = fopen(other, "rb");
+    char sentinel[10] = {0};
+    CHECK(fp && fread(sentinel, 1, 9, fp) == 9 && !strcmp(sentinel, "untouched") && fgetc(fp) == EOF);
+    fclose(fp);
+    CHECK(remove("rogue.scr") == 0 && remove("campaign.scr") == 0);
+    CHECK(_chdir("..") == 0 && _rmdir(dir) == 0);
+    return 0;
+}
+
+static int naming_check(void)
+{
+    struct obj_info info = {0};
+    remember_item_effect(&info, NULL);
+    CHECK(!info.oi_guess && !info.oi_know);
+    remember_item_effect(&info, "glowing armor");
+    CHECK(info.oi_guess && !strcmp(info.oi_guess, "glowing armor") && !info.oi_know);
+    strcpy(info.oi_guess, "my label");
+    remember_item_effect(&info, "armor shield");
+    CHECK(!strcmp(info.oi_guess, "my label"));
+    info.oi_know = TRUE;
+    remember_item_effect(&info, NULL);
+    CHECK(!info.oi_guess);
+    return 0;
+}
+
+static int room_wall_check(void)
+{
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bitmap = CreateBitmap(30, 45, 1, 1, NULL);
+    CHECK(dc && bitmap);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    PatBlt(dc, 0, 0, 30, 45, BLACKNESS);
+    const char *map[] = {"---", "|.|", "-+-"};
+    COLORREF white = RGB(255,255,255);
+    for (int y = 0; y < 3; ++y) {
+        for (int x = 0; x < 3; ++x) {
+            int glyph = map[y][x];
+            if (glyph != '-' && glyph != '|') continue;
+            RECT cell = {10*x, 15*y, 10*(x+1), 15*(y+1)};
+            draw_room_wall(dc, cell, glyph, y ? map[y-1][x] : 0,
+                y < 2 ? map[y+1][x] : 0, x ? map[y][x-1] : 0,
+                x < 2 ? map[y][x+1] : 0, white);
+        }
+    }
+    for (int x = 5; x <= 25; ++x) {
+        CHECK(GetPixel(dc,x,7) == white);
+        CHECK((GetPixel(dc,x,37) == white) == (x < 10 || x >= 20));
+    }
+    for (int y = 7; y <= 37; ++y)
+        CHECK(GetPixel(dc,5,y) == white && GetPixel(dc,25,y) == white);
+    CHECK(GetPixel(dc,4,7) == 0 && GetPixel(dc,25,38) == 0);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    return 0;
+}
+
+static int music_style_check(void)
+{
+    char path[96];
+    snprintf(path, sizeof path, "sound-settings-%lu.ini", GetCurrentProcessId());
+    for (int style = 0; style < SND_STYLES; ++style) {
+        snd_set_music_style(style);
+        CHECK(snd_save_settings(path));
+        snd_set_music_style((style + 1) % SND_STYLES);
+        CHECK(snd_load_settings(path) && snd_get_music_style() == style);
+    }
+    CHECK(remove(path) == 0);
+    return 0;
+}
 
 static int motion_check(void)
 {
@@ -113,13 +211,13 @@ static int save_check(int restore_name)
     return 0;
 }
 
-static int picker_check(void)
+static int picker_check(int starting_rank)
 {
     char dir[96], slot[96];
     snprintf(dir, sizeof dir, "rogue-picker-%lu-%llu", GetCurrentProcessId(), GetTickCount64());
     CHECK(_mkdir(dir) == 0 && _chdir(dir) == 0);
     FILE *fp = fopen("campaign-bank.ini", "w");
-    CHECK(fp && fputs("Campaign1 150 0 0 0", fp) >= 0 && fclose(fp) == 0);
+    CHECK(fp && fprintf(fp, "Campaign1 %d %d %d 0", 175*(starting_rank+1), starting_rank, starting_rank) > 0 && fclose(fp) == 0);
     initscr();
     /* A change to HP must change the saved sidebar pixels. */
     max_hp = pstats.s_hpt = 12;
@@ -141,20 +239,64 @@ static int picker_check(void)
     CHECK(fp && checkpoint_open(fp, &cp) && cp.frame);
     fclose(fp);
     HWND hwnd = mode_picker_window();
-    /* Choose Purchase Perks, buy HP, go back, then start Campaign. */
-    int keys[] = {VK_RIGHT, VK_DOWN, VK_RETURN, VK_RETURN, VK_ESCAPE, VK_RIGHT, VK_RETURN};
-    for (size_t i = 0; i < sizeof keys / sizeof *keys; ++i)
-        CHECK(PostMessageW(hwnd, WM_KEYDOWN, keys[i], 0));
+    /* Open the shop. Click a label, then each [+], then an unaffordable [+]. */
+    int open_shop[] = {VK_RIGHT, VK_DOWN, VK_RETURN};
+    for (size_t i = 0; i < sizeof open_shop / sizeof *open_shop; ++i)
+        CHECK(PostMessageW(hwnd, WM_KEYDOWN, open_shop[i], 0));
+    RECT client;
+    GetClientRect(hwnd, &client);
+    int left = client.right/2 - min(250, (client.right - 24)/2);
+    int y = max(8, (client.bottom - 314)/2) + 97;
+    CHECK(PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(left+100, y+39)));
+    CHECK(PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(left+225, y)));
+    CHECK(PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(left+225, y+39)));
+    CHECK(PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(left+225, y)));
+    int leave_shop[] = {VK_ESCAPE, VK_RIGHT, VK_RETURN};
+    for (size_t i = 0; i < sizeof leave_shop / sizeof *leave_shop; ++i)
+        CHECK(PostMessageW(hwnd, WM_KEYDOWN, leave_shop[i], 0));
     CHECK(choose_game_mode("", slot, sizeof slot) && !strcmp(slot, "campaign.save"));
-    CHECK(mode_picker_window() == hwnd && campaign_health_bonus() == 2);
+    int rank = starting_rank + 1;
+    CHECK(mode_picker_window() == hwnd && campaign_health_bonus() == rank);
+    init_player();
+    char long_name[] = "a weapon nickname deliberately longer than the compact sidebar name buffer";
+    cur_weapon->o_label = long_name;
+    strcpy(prbuf, "active prompt");
+    const char *look = screen_inventory_look(cur_weapon->o_packch);
+    CHECK(look && strstr(look, long_name) && strstr(look, "(weapon in hand)"));
+    CHECK(!strcmp(prbuf, "active prompt"));
+    cur_weapon->o_label = NULL;
+    CHECK(food_left == HUNGERTIME + 200 * min(rank, 3));
+    THING *ration = pack;
+    while (ration && ration->o_type != FOOD) ration = next(ration);
+    CHECK(ration && ration->o_count == 1 + max(0, rank - 3));
+    CHECK(inpack == 5 + max(0, rank - 3));
     fp = fopen("campaign-bank.ini", "r");
     int gold, hp, food, live;
     CHECK(fp && fscanf(fp, "Campaign1 %d %d %d %d", &gold, &hp, &food, &live) == 4);
-    CHECK(gold == 50 && hp == 1 && food == 0 && live == 1);
+    CHECK(gold == 0 && hp == rank && food == rank && live == 1);
     fclose(fp);
     CHECK(remove("rogue.save") == 0);
     endwin();
     CHECK(remove("campaign-bank.ini") == 0 && _chdir("..") == 0 && _rmdir(dir) == 0);
+    return 0;
+}
+
+static int save_confirm_check(void)
+{
+    initscr();
+    selected_mode = MODE_CLASSIC;
+    file_name[0] = 0; /* Confirming reports a save error, so the test can inspect it. */
+    save_msg = TRUE;
+    const char answers[] = {'n', 27, '\r', 'y', 'Y'};
+    for (size_t i = 0; i < sizeof answers; ++i) {
+        CHECK(PostMessageW(mode_picker_window(), WM_CHAR, answers[i], 0));
+        save_game();
+        if (answers[i] == 'y' || answers[i] == 'Y')
+            CHECK(strstr(huh, "No save slot") != NULL);
+        else
+            CHECK(!strcmp(huh, "Save and quit? [y/N]") && mpos == 0);
+    }
+    endwin();
     return 0;
 }
 
@@ -243,9 +385,17 @@ static int autosearch_check(void)
 int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
+    if (!strcmp(argv[1], "save-confirm")) return save_confirm_check();
+    if (!strcmp(argv[1], "music-style")) return music_style_check();
+    if (!strcmp(argv[1], "room-walls")) return room_wall_check();
+    if (!strcmp(argv[1], "item-naming")) return naming_check();
+    if (!strcmp(argv[1], "classic-scores")) return scoreboard_check(0);
+    if (!strcmp(argv[1], "campaign-scores")) return scoreboard_check(1);
     if (!strcmp(argv[1], "sidebar-scroll")) return sidebar_scroll_check();
     if (!strcmp(argv[1], "direction-arrows")) return direction_arrow_check();
-    if (!strcmp(argv[1], "picker")) return picker_check();
+    if (!strcmp(argv[1], "picker")) return picker_check(0);
+    if (!strcmp(argv[1], "perk-overflow")) return picker_check(3);
+    if (!strcmp(argv[1], "perk-cap")) return picker_check(9);
     if (!strcmp(argv[1], "autosearch")) return autosearch_check();
     if (!strcmp(argv[1], "motion")) return motion_check();
     if (!strcmp(argv[1], "save-destination")) return save_check(0);

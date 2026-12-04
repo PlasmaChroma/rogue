@@ -257,7 +257,7 @@ At startup choose **Classic** (`Documents\Rogue\rogue.save`) or **Campaign**
 slot. The Campaign card shows banked gold and offers **Purchase Perks** between
 runs. Click a choice, or use Tab or the arrow keys and Enter.
 Loading keeps the checkpoint on disk. A new run, every 100 completed turns,
-pressing `S` to save and exit, and closing the window all write checkpoints.
+confirming `S` with `Y` to save and exit, and closing the window all write checkpoints.
 Rogue flushes a temporary file before replacing the previous save. After an
 unexpected exit, select the same mode to resume. Death, victory, and confirmed
 quit retire that run's checkpoint.
@@ -270,10 +270,14 @@ builds cannot open a checkpoint written in the new format.
 
 Campaign banks the gold you carry when a run ends (after the usual death
 penalty, before victory item sales). Closing and resuming continue the same run.
-The campaign shop sells three ranks each of +2 starting/max HP and +200 starting
-food. HP ranks cost 100/200/300 gold and food ranks cost 75/150/225. Purchases
+Both perks have ten ranks. Each HP rank grants +1 starting/max HP. The first
+three food ranks grant +200 starting food each. Ranks four through ten each
+add one ration to the starting pack. Buying rank N costs 100 × N gold for HP
+or 75 × N gold for food. Purchases
 apply to future new characters. The wallet and perks live in `campaign-bank.ini`
-beside the checkpoints. Campaign characters do not enter the Classic leaderboard.
+beside the checkpoints. Classic keeps its existing high scores in `rogue.scr`. Campaign tracks
+run scores separately in `campaign.scr` in the same folder. Use `rogue.exe -s`
+to view Classic scores or `rogue.exe -s campaign` to view Campaign scores.
 
 If Rogue is already running, launching it again brings the existing window forward.
 

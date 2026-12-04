@@ -404,7 +404,7 @@ void draw_actors(HDC dc, struct grid_layout grid, int baseline)
                 RECT tile = {left + a.col * width, top + a.row * height,
                              left + (a.col + 1) * width, top + (a.row + 1) * height};
                 if (!pass)
-                    draw_cell(dc, tile, baseline, a.under, 1);
+                    draw_cell(dc, tile, baseline, a.under, 1, a.row, a.col);
                 else {
                     offset_motion(&tile, mob_motion[i], motion_now);
                     WCHAR glyph = current_view->frame[a.row * current_view->cols + a.col] & A_CHARTEXT;

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include "checkpoint.h"
 #include "mode_picker.h"
+#include "game_mode.h"
 #include "render_internal.h"
 
 enum { rows = 24, cols = 80 };
@@ -57,6 +58,14 @@ static void thumbnail(HDC dc, RECT box, const struct slot_preview *slot)
         for (int col = 0; col < cols; ++col) {
             char c = (char)slot->cells[row * cols + col];
             if (c <= ' ') continue;
+            if (ROGUE_CONNECTED_WALLS && row > 0 && row < rows - 1 && (c == '-' || c == '|')) {
+                const unsigned char *tile = &slot->cells[row * cols + col];
+                RECT cell = {left + col*cw, top + row*ch, left + (col+1)*cw, top + (row+1)*ch};
+                draw_room_wall(dc, cell, c, row > 1 ? tile[-cols] : 0,
+                    row < rows-2 ? tile[cols] : 0, col ? tile[-1] : 0,
+                    col < cols-1 ? tile[1] : 0, foreground);
+                continue;
+            }
             SetTextColor(dc, c == '@' ? RGB(255,211,82) :
                 (c >= 'A' && c <= 'Z' ? enemy_color : item_color(c, foreground)));
             TextOutA(dc, left + col*cw, top + row*ch, &c, 1);
@@ -71,6 +80,60 @@ static void button(HDC dc, int id, RECT r, const char *caption)
     buttons[id] = r;
     outline(dc, r, color);
     if (caption) label(dc, r, caption, color, 19);
+}
+
+static void draw_heart(HDC dc, int x, int y)
+{
+    static const char heart[][10] = {
+        ".rrr.rrr.", "rhrrrrrrr", "rhrrrrrrr", "rrrrrrrrr",
+        ".rrrrrrr.", "..rrrrr..", "...rrr...", "....r...."
+    };
+    for (int row = 0; row < 8; ++row) {
+        for (int col = 0; col < 9; ++col) {
+            char pixel = heart[row][col];
+            if (pixel == '.') continue;
+            RECT r = {x + col*3, y + row*3, x + col*3 + 3, y + row*3 + 3};
+            SetDCBrushColor(dc, pixel == 'h' ? RGB(255,193,190) : RGB(225,83,96));
+            FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+        }
+    }
+}
+
+static void perk_row(HDC dc, RECT row, int id, int rank)
+{
+    int y = (row.top + row.bottom)/2;
+    if (id == PICK_HEALTH)
+        draw_heart(dc, row.left, y - 12);
+    else
+        draw_item_sprite(dc, row.left, y - 15, 30, ':', item_color(':', foreground));
+
+    RECT name = {row.left + 34, row.top, row.left + 204, row.bottom};
+    const char *food_label = food_perk_rations(rank + 1) ? "+1 Ration" : "+200 Starting Food";
+    label(dc, name, id == PICK_HEALTH ? "Starting HP" : food_label, foreground, 17);
+    RECT plus = {name.right + 4, y - 14, name.right + 38, y + 14};
+    buttons[id] = plus;
+    COLORREF green = enabled[id] ? RGB(119,226,142) : RGB(105,123,111);
+    label(dc, plus, "[+]", green, 19);
+    if (focus == id) outline(dc, plus, green);
+
+    RECT bar = {plus.right + 12, y - 11, row.right - 92, y + 11};
+    RECT fill = bar;
+    InflateRect(&fill, -1, -1);
+    HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
+    SetDCBrushColor(dc, RGB(27,43,56));
+    FillRect(dc, &fill, brush);
+    fill.right = fill.left + (fill.right - fill.left) * rank / perk_max_rank;
+    SetDCBrushColor(dc, RGB(49,113,167));
+    FillRect(dc, &fill, brush);
+    outline(dc, bar, RGB(108,164,207));
+    char text[32];
+    snprintf(text, sizeof text, "%d / %d", rank, perk_max_rank);
+    label(dc, bar, text, RGB(239,246,255), 16);
+    if (rank < perk_max_rank) {
+        RECT price = {bar.right + 4, row.top, row.right, row.bottom};
+        snprintf(text, sizeof text, "%d gold", perk_price(id, rank));
+        label(dc, price, text, RGB(225,196,127), 16);
+    }
 }
 
 void paint_mode_picker(HDC dc, RECT client)
@@ -88,15 +151,15 @@ void paint_mode_picker(HDC dc, RECT client)
         OffsetRect(&box, 0, 38);
         label(dc, box, gold, RGB(255,211,82), 18);
         OffsetRect(&box, 0, 40);
+        box.left = mid - min(250, width/2);
+        box.right = 2*mid - box.left;
         for (int id = PICK_HEALTH; id <= PICK_FOOD; ++id) {
-            int hp = id == PICK_HEALTH, rank = hp ? hp_rank : food_rank;
-            char text[96];
-            const char *name = hp ? "+2 starting and maximum HP" : "+200 starting food";
-            if (rank == 3) snprintf(text, sizeof text, "%s  |  3/3", name);
-            else snprintf(text, sizeof text, "%s  |  %d/3  |  %d gold", name, rank, (hp ? 100 : 75)*(rank+1));
-            button(dc, id, box, text);
-            OffsetRect(&box, 0, 48);
+            perk_row(dc, box, id, id == PICK_HEALTH ? hp_rank : food_rank);
+            OffsetRect(&box, 0, 39);
         }
+        box.left = mid - 56;
+        box.right = mid + 56;
+        OffsetRect(&box, 0, 8);
         button(dc, PICK_BACK, box, "Back");
         return;
     }
@@ -143,7 +206,7 @@ int mode_picker_input(HWND hwnd, UINT message, WPARAM key, LPARAM data)
     if (message == WM_CLOSE) { result = PICK_EXIT; return 1; }
     if (message != WM_KEYDOWN) return 0;
     if (key == VK_ESCAPE) result = shopping ? PICK_BACK : PICK_EXIT;
-    if (key == VK_RETURN || key == VK_SPACE) result = focus;
+    if ((key == VK_RETURN || key == VK_SPACE) && !(data & (1L << 30))) result = focus;
     if (key == VK_TAB || key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN) {
         int reverse = key == VK_LEFT || key == VK_UP || (key == VK_TAB && GetKeyState(VK_SHIFT) < 0);
         do { focus = 1 + (focus - 1 + (reverse ? PICK_BACK-1 : 1)) % PICK_BACK; } while (!enabled[focus]);
@@ -156,7 +219,7 @@ int run_mode_picker(const char *classic, const char *campaign, int available, in
                     int gold, int health, int food, int shop)
 {
     shopping = shop; balance = gold; profile_ok = available; hp_rank = health; food_rank = food;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; !shop && i < 2; ++i) {
         const char *path = i ? campaign : classic;
         slots[i].occupied = (!i || live) && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
         FILE *fp = slots[i].occupied ? fopen(path, "rb") : NULL;
@@ -175,8 +238,8 @@ int run_mode_picker(const char *classic, const char *campaign, int available, in
     enabled[PICK_CLASSIC] = !shop;
     enabled[PICK_CAMPAIGN] = !shop && available;
     enabled[PICK_SHOP] = !shop && available && !slots[1].occupied;
-    enabled[PICK_HEALTH] = shop && health < 3 && gold >= 100*(health+1);
-    enabled[PICK_FOOD] = shop && food < 3 && gold >= 75*(food+1);
+    enabled[PICK_HEALTH] = shop && health < perk_max_rank && gold >= perk_price(PICK_HEALTH, health);
+    enabled[PICK_FOOD] = shop && food < perk_max_rank && gold >= perk_price(PICK_FOOD, food);
     enabled[PICK_BACK] = shop;
     focus = !shop ? PICK_CLASSIC : enabled[PICK_HEALTH] ? PICK_HEALTH : enabled[PICK_FOOD] ? PICK_FOOD : PICK_BACK;
     active = 1;

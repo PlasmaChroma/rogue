@@ -2,6 +2,8 @@
 #define ROGUE_MODE_PICKER_H
 #include <windows.h>
 enum picker_action { PICK_EXIT, PICK_CLASSIC, PICK_CAMPAIGN, PICK_SHOP, PICK_HEALTH, PICK_FOOD, PICK_BACK };
+enum { perk_max_rank = 10 };
+int perk_price(int action, int rank);
 HWND mode_picker_window(void);
 int mode_picker_active(void);
 void paint_mode_picker(HDC dc, RECT client);

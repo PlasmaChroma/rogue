@@ -5,12 +5,21 @@
 #include <errno.h>
 #include <io.h>
 #include "game_mode.h"
+#include "../food.h"
 #include "mode_picker.h"
 #include "curses.h"
+#ifdef ROGUE_SOUND
+#include "sound.h"
+#endif
 
 enum game_mode selected_mode;
 static char profile_path[1024];
 static struct profile { int bank, health, food, active; } camp;
+
+int perk_price(int action, int rank)
+{
+    return (action == PICK_HEALTH ? 100 : 75) * (rank + 1);
+}
 
 static int load_profile(const char *slot)
 {
@@ -21,8 +30,8 @@ static int load_profile(const char *slot)
     char extra;
     int fields = fscanf(fp, "Campaign1 %d %d %d %d %c", &p.bank, &p.health, &p.food, &p.active, &extra);
     fclose(fp);
-    if (fields != 4 || p.bank < 0 || p.health < 0 || p.health > 3 ||
-        p.food < 0 || p.food > 3 || (p.active != 0 && p.active != 1))
+    if (fields != 4 || p.bank < 0 || p.health < 0 || p.health > perk_max_rank ||
+        p.food < 0 || p.food > perk_max_rank || (p.active != 0 && p.active != 1))
         return 0;
     camp = p;
     return 1;
@@ -78,11 +87,14 @@ int choose_game_mode(const char *folder, char *slot, size_t size)
         if (id == PICK_HEALTH || id == PICK_FOOD) {
             struct profile next = camp;
             int *rank = id == PICK_HEALTH ? &next.health : &next.food;
-            int cost = (id == PICK_HEALTH ? 100 : 75) * (*rank + 1);
-            if (*rank < 3 && next.bank >= cost) {
+            int cost = perk_price(id, *rank);
+            if (*rank < perk_max_rank && next.bank >= cost) {
                 next.bank -= cost;
                 ++*rank;
-                store_profile(mode_picker_window(), next);
+                if (!store_profile(mode_picker_window(), next)) continue;
+#ifdef ROGUE_SOUND
+                snd_play(SND_LEVEL_UP);
+#endif
             }
             continue;
         }
@@ -106,8 +118,25 @@ int choose_game_mode(const char *folder, char *slot, size_t size)
     }
 }
 
-int campaign_health_bonus(void) { return selected_mode == MODE_CAMPAIGN ? 2 * camp.health : 0; }
-int campaign_food_bonus(void) { return selected_mode == MODE_CAMPAIGN ? 200 * camp.food : 0; }
+int campaign_health_bonus(void) { return selected_mode == MODE_CAMPAIGN ? camp.health : 0; }
+enum { starting_food_step = 200 };
+
+int food_perk_rations(int rank)
+{
+    int full_steps = (STOMACHSIZE - HUNGERTIME) / starting_food_step;
+    return max(0, rank - full_steps);
+}
+
+int campaign_ration_bonus(void)
+{
+    return selected_mode == MODE_CAMPAIGN ? food_perk_rations(camp.food) : 0;
+}
+
+int campaign_food_bonus(void)
+{
+    return selected_mode == MODE_CAMPAIGN ?
+        starting_food_step * (camp.food - food_perk_rations(camp.food)) : 0;
+}
 
 void finish_mode_run(const char *slot, int gold)
 {

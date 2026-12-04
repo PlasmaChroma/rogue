@@ -28,7 +28,7 @@ read_scroll()
     char ch;
     int i;
     bool discardit = FALSE;
-    struct room *cur_room;
+    const char *clue = NULL;
     THING *orig_obj;
     static coord mp;
 
@@ -64,12 +64,14 @@ read_scroll()
 	     */
 	    player.t_flags |= CANHUH;
 	    msg("your hands begin to glow %s", pick_color("red"));
+	    clue = "glowing hands";
 	when S_ARMOR:
 	    if (cur_armor != NULL)
 	    {
 		cur_armor->o_arm--;
 		cur_armor->o_flags &= ~ISCURSED;
 		msg("your armor glows %s for a moment", pick_color("silver"));
+		clue = "+1 armor";
 	    }
 	when S_HOLD:
 	    /*
@@ -143,6 +145,8 @@ read_scroll()
 	    {
 		obj = new_item();
 		new_monster(obj, randmonster(FALSE), &mp);
+                if (obj->t_disguise == obj->t_type && see_monst(obj))
+                    clue = "monster appears";
 	    }
 	when S_ID_POTION:
 	case S_ID_SCROLL:
@@ -254,10 +258,13 @@ def:
 	     * Make him dissapear and reappear
 	     */
 	    {
-		cur_room = proom;
+		struct room *cur_room = proom;
+                coord origin = hero;
 		teleport();
 		if (cur_room != proom)
 		    scr_info[S_TELEP].oi_know = TRUE;
+                else if (!ce(origin, hero))
+                    clue = "teleportation";
 	    }
 	when S_ENCH:
 	    if (cur_weapon == NULL || cur_weapon->o_type != WEAPON)
@@ -271,6 +278,7 @@ def:
 		    cur_weapon->o_dplus++;
 		msg("your %s glows %s for a moment",
 		    weap_info[cur_weapon->o_which].oi_name, pick_color("blue"));
+		clue = (cur_weapon->o_flags & ISKNOW) ? "enchants weapon" : "glowing weapon";
 	    }
 	when S_SCARE:
 	    /*
@@ -278,6 +286,7 @@ def:
 	     * poor boo boo.
 	     */
 	    msg("you hear maniacal laughter in the distance");
+	    clue = "distant laughter";
 	when S_REMOVE:
 	    uncurse(cur_armor);
 	    uncurse(cur_weapon);
@@ -292,12 +301,14 @@ def:
 	     */
 	    aggravate();
 	    msg("you hear a high pitched humming noise");
+	    clue = "high-pitched hum";
 	when S_PROTECT:
 	    if (cur_armor != NULL)
 	    {
 		cur_armor->o_flags |= ISPROT;
 		msg("your armor is covered by a shimmering %s shield",
 		    pick_color("gold"));
+		clue = "armor shield";
 	    }
 	    else
 		msg("you feel a strange sense of loss");
@@ -311,7 +322,7 @@ def:
     look(TRUE);	/* put the result of the scroll on the screen */
     status();
 
-    call_it(&scr_info[obj->o_which]);
+    remember_item_effect(&scr_info[obj->o_which], clue);
 
     if (discardit)
 	discard(obj);

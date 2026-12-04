@@ -52,6 +52,7 @@ struct display_map_action {
 };
 
 struct display_map_action screen_map_action(int row, int col);
+const char *screen_inventory_look(char slot);
 char screen_map_direction(int row, int col);
 
 void display_open(int rows, int cols, const chtype *cells,

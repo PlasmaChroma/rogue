@@ -163,6 +163,9 @@ score(int amount, int flags, char monst)
      */
     if (flags != -1)
 	rogue_putchar('\n');
+#ifdef ROGUE_WIN_SCREEN
+    rogue_printf("%s - ", score_mode_name());
+#endif
     rogue_printf("Top %s %s:\n", Numname, allscore ? "Scores" : "Rogueists");
     rogue_printf("   Score Name\n");
     for (scp = top_ten; scp < endp; scp++)

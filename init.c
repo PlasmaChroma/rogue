@@ -27,13 +27,22 @@ init_player()
 
     pstats = max_stats;
     food_left = HUNGERTIME;
+    int starting_rations = 1;
+#ifdef ROGUE_WIN_SCREEN
+    pstats.s_hpt += campaign_health_bonus();
+    max_hp += campaign_health_bonus();
+    food_left += campaign_food_bonus();
+    starting_rations += campaign_ration_bonus();
+#endif
     /*
      * Give him some food
      */
-    obj = new_item();
-    obj->o_type = FOOD;
-    obj->o_count = 1;
-    add_pack(obj, TRUE);
+    for (int i = 0; i < starting_rations; ++i) {
+        obj = new_item();
+        obj->o_type = FOOD;
+        obj->o_count = 1;
+        add_pack(obj, TRUE);
+    }
     /*
      * And his suit of armor
      */
