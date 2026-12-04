@@ -153,6 +153,17 @@ int         snd_get_music_depth(void);
 const char *snd_music_depth_name(int depth);
 
 /*
+ * Which soundtrack plays: SND_STYLE_ORIGINAL (acoustic/bowls/hand drum)
+ * or SND_STYLE_GRITTY (industrial synth/Reese bass/iron percussion).
+ * A change is heard from the next bar.
+ */
+enum { SND_STYLE_ORIGINAL, SND_STYLE_GRITTY, SND_STYLES };
+void        snd_set_music_style(int style);         /* SND_STYLE_xxx */
+int         snd_get_music_style(void);
+/* "original", "gritty"; NULL if out of range */
+const char *snd_music_style_name(int style);
+
+/*
  * Fight music.  Any combat sound (a blow, a miss, a throw) starts it, and
  * it keeps going while the player can see a monster.  Call
  * snd_threat(monsters in sight) once a turn: with none in sight and no
@@ -165,6 +176,12 @@ void        snd_threat(int monsters_in_sight);
  * The first snd_ambience(depth) takes over from it.
  */
 void        snd_title_music(void);
+
+/*
+ * A glitch in the music: for `bars` bars it stutters, bends and corrupts
+ * (intensity 0..1, from a light stutter to the lot), then comes back.
+ */
+void        snd_music_glitch(float intensity, int bars);
 
 /*
  * Volume settings as a tiny text file ("volume=80", "ambience=60",

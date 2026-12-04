@@ -8,7 +8,7 @@ project(rogue_sound LANGUAGES C CXX)
 
 # The singing bowls (vessel/, C++17) come in through vessel_bridge.cpp.
 file(GLOB VESSEL_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/vessel/*.cpp)
-add_library(rogue_sound STATIC sound.c mixer.c dsp.c music.c modal.c sound_win32.c sound_null.c
+add_library(rogue_sound STATIC sound.c mixer.c dsp.c music.c bender.c modal.c sound_win32.c sound_null.c
             vessel_bridge.cpp ${VESSEL_SOURCES})
 set_target_properties(rogue_sound PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
 target_include_directories(rogue_sound PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -10,7 +10,9 @@
  * each chord change in and the odd one marks a bar.  The melody is
  * struck: marimba near the surface and soft bars deeper (modal.c), then
  * crystal bowls in the abyss and metal ones in the depths.  Everything
- * goes through a small Freeverb-style reverb (dsp.c).
+ * goes through a small Freeverb-style reverb (dsp.c), and last of all
+ * through the bender (bender.c), which can stutter, bend and corrupt it
+ * for a few bars at a time (see Glitches).
  *
  * The composer never makes sound itself: it hands notes to instruments
  * (see "Instruments" below), each a small set of functions -- play a
@@ -35,6 +37,7 @@
 #include "modal.h"
 #include "music.h"
 #include "vessel_bridge.h"
+#include "bender.h"
 
 #define RATE   ((float)SND_RATE)
 #define PI_F   3.14159265f
@@ -69,10 +72,13 @@ typedef struct {
 } music_instrument;
 
 static music_instrument pad_inst, struck_inst, bowl_inst, drone_inst, drum_inst,
-                        shaker_inst;    /* defined below */
+                        shaker_inst, gpad_inst, glead_inst, ikit_inst; /* defined below */
 
 /* a singing bowl and mallet for bowl_inst's notes: VBOWL_* and VMALLET_* */
 #define BOWL(bowl, mallet) ((bowl) + 2 * (mallet))
+
+/* gritty lead timbres (glead_inst's note.kind) */
+enum { GLEAD_ACID, GLEAD_SAW, GLEAD_CLANG, GLEAD_DOOM };
 
 /* ------------------------------------------------------------------ */
 /* Moods                                                               */
@@ -92,7 +98,8 @@ typedef struct {
     const music_instrument *harmony;    /* chords and bass */
     const music_instrument *bells;      /* the odd bell on a bar line */
     const music_instrument *drone;      /* sings the chord root, or NULL */
-    int         kind;           /* lead's body: MODAL_* or BOWL() */
+    const music_instrument *perc;       /* hand drum or industrial kit */
+    int         kind;           /* lead's body: MODAL_*, BOWL(), or GLEAD_* */
     float       hard, decay, tone, bright;
     float       mel_level;
     int         chords[5];      /* the chord roots it uses (scale degrees);
@@ -106,61 +113,91 @@ typedef struct {
     float       pad_level, bass_level;
     float       reverb_fb;
     /*
-     * The hand drum: one bar of sixteenths, a stroke or '.' each.  'B' is
-     * a bass (palm in the middle), 'T' a tone (fingers at the edge), 'S'
-     * a slap; lower case plays it softer, and 'g' is a muffled ghost
-     * stroke that plays half the time.  On the bar before a chord change
-     * drum_fill (4 strokes, or NULL) sometimes replaces the last beat.
-     * drum_hz is the open tone's pitch; the bass is the drum's body below.
+     * Percussion: one bar of sixteenths, a stroke or '.' each.  'B' is
+     * bass/kick, 'T' is tone/clang, 'S' is slap/snare; lower case plays
+     * softer, and 'g' is a ghost/hat stroke.  On the bar before a chord
+     * change drum_fill (4 strokes, or NULL) sometimes replaces the last beat.
      */
     const char *drums, *drum_fill;
     float       drum_hz, drum_level;
     /*
      * In a fight (see Fight music): the drum's busier bar and fill, and a
-     * shaker on sixteenths, 'X' accented, 'x' soft, '.' a rest.
+     * shaker/hat on sixteenths, 'X' accented, 'x' soft, '.' a rest.
      */
     const char *fight_drums, *fight_fill, *shaker;
     float       shaker_level;
     float       shaker_rest;    /* the shaker out of a fight, 0..1 of its level */
+    int         shaker_kind;    /* 0 = gourd shaker, 1 = gritty metallic hat */
 } mood_info;
 
 /*
- * Singing bowls (Vessel) are in every mood: a rubbed bowl sings each
- * chord's root, and struck bowls mark the bar lines.  Near the surface the
- * melody stays on marimba and bars; in the abyss crystal bowls carry it,
- * and in the depths metal ones.
+ * Two complete soundtracks, each with the four dungeon depths and a title:
+ *   [MUSIC_STYLE_ORIGINAL]  acoustic/ritual: marimba, bars, Vessel singing
+ *                           bowls, hand drum, gourd shaker, warm driven pad.
+ *   [MUSIC_STYLE_GRITTY]    dark industrial: acid/FM/doom synth leads,
+ *                           growling Reese bass, driven power pad & furnace
+ *                           drone, industrial drum kit, iron plates/bells.
  */
-static const mood_info moods[MOODS] = {
-    { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
-      MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
-      { 0, 3, 4, 6, 2 }, 5, 2, 0.35f, BOWL(VBOWL_METAL, VMALLET_WOOD), VBOWL_METAL,
-      1400, 0.10f, 0.16f, 0.82f, "B.gtS.T.B.t.S.gt", "tTSS", 196, 0.55f,
-      "B.tTSgTtB.tTS.TS", "TSTS", "xxXxxxXxxxXxxxXx", 0.30f },
-    { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst,
-      MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
-      { 0, 5, 3, 4, 6 }, 5, 2, 0.30f, BOWL(VBOWL_METAL, VMALLET_SUEDE), VBOWL_METAL,
-      1000, 0.12f, 0.18f, 0.85f, "B..t..T.B..g.TT.", "t.TS", 165, 0.50f,
-      "B.gtS.TgB.gtS.TT", "tTSS", "x.Xxx.Xxx.Xxx.Xx", 0.28f },
-    { 40, phrygian, 52, 0.18f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
-      BOWL(VBOWL_CRYSTAL, VMALLET_SUEDE), 2500, 2.5f, 0.5f, 0.50f, 0.40f,
-      { 0, 1, 0, 6 },    4, 4, 0.25f, BOWL(VBOWL_CRYSTAL, VMALLET_WOOD), VBOWL_CRYSTAL,
-      700, 0.13f, 0.20f, 0.88f,  "B.....g.Bb....T.", "..tT", 131, 0.55f,
-      "B..tS.T.Bb.tS.Tt", "tTTS", "x.X.x.X.x.X.x.X.", 0.26f },
-    { 36, locrian,  44, 0.08f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst,
-      BOWL(VBOWL_METAL, VMALLET_WOOD), 1200, 4.0f, 0.6f, 0.50f, 0.45f,
-      { 0, 1, 4 },       3, 4, 0.35f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
-      450, 0.14f, 0.22f, 0.90f,  "Bb......B.......", NULL,      98, 0.60f,
-      "Bb..S.t.Bb.tS.T.", "ttTS", "..X.x.X...X.x.X.", 0.25f },
-    /*
-     * The title: no pads, bass or singing bowl, just a soft drum and a
-     * shaker ticking along, a marimba note now and then, and a bowl struck
-     * with felt as each chord goes by unheard.
-     */
-    { 45, aeolian,  64, 0.06f, &struck_inst, &pad_inst, &bowl_inst, NULL,
-      MODAL_MARIMBA, 1000, 1.8f, 0.8f, 0.35f, 0.48f,
-      { 0, 5, 3, 6 },    4, 4, 0.15f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
-      900, 0.00f, 0.00f, 0.86f,  "b.....t.....g.t.", "..tt", 165, 0.60f,
-      NULL, NULL, "x.x.X.x.x.x.X.x.", 0.26f, 0.70f },
+static const mood_info moods[MUSIC_STYLES][MOODS] = {
+    { /* ---- Original ---- */
+        { 50, dorian,   76, 0.50f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst, &drum_inst,
+          MODAL_MARIMBA, 1400, 1.4f, 1.0f, 0.40f, 0.50f,
+          { 0, 3, 4, 6, 2 }, 5, 2, 0.35f, BOWL(VBOWL_METAL, VMALLET_WOOD), VBOWL_METAL,
+          1400, 0.10f, 0.16f, 0.82f, "B.gtS.T.B.t.S.gt", "tTSS", 196, 0.55f,
+          "B.tTSgTtB.tTS.TS", "TSTS", "xxXxxxXxxxXxxxXx", 0.30f, 0.00f, 0 },
+        { 45, aeolian,  62, 0.32f, &struck_inst, &pad_inst, &bowl_inst, &drone_inst, &drum_inst,
+          MODAL_BAR,      900, 2.2f, 0.6f, 0.35f, 0.50f,
+          { 0, 5, 3, 4, 6 }, 5, 2, 0.30f, BOWL(VBOWL_METAL, VMALLET_SUEDE), VBOWL_METAL,
+          1000, 0.12f, 0.18f, 0.85f, "B..t..T.B..g.TT.", "t.TS", 165, 0.50f,
+          "B.gtS.TgB.gtS.TT", "tTSS", "x.Xxx.Xxx.Xxx.Xx", 0.28f, 0.00f, 0 },
+        { 40, phrygian, 52, 0.18f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst, &drum_inst,
+          BOWL(VBOWL_CRYSTAL, VMALLET_SUEDE), 2500, 2.5f, 0.5f, 0.50f, 0.40f,
+          { 0, 1, 0, 6 },    4, 4, 0.25f, BOWL(VBOWL_CRYSTAL, VMALLET_WOOD), VBOWL_CRYSTAL,
+          700, 0.13f, 0.20f, 0.88f,  "B.....g.Bb....T.", "..tT", 131, 0.55f,
+          "B..tS.T.Bb.tS.Tt", "tTTS", "x.X.x.X.x.X.x.X.", 0.26f, 0.00f, 0 },
+        { 36, locrian,  44, 0.08f, &bowl_inst, &pad_inst, &bowl_inst, &drone_inst, &drum_inst,
+          BOWL(VBOWL_METAL, VMALLET_WOOD), 1200, 4.0f, 0.6f, 0.50f, 0.45f,
+          { 0, 1, 4 },       3, 4, 0.35f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
+          450, 0.14f, 0.22f, 0.90f,  "Bb......B.......", NULL,      98, 0.60f,
+          "Bb..S.t.Bb.tS.T.", "ttTS", "..X.x.X...X.x.X.", 0.25f, 0.00f, 0 },
+        { 45, aeolian,  64, 0.06f, &struck_inst, &pad_inst, &bowl_inst, NULL, &drum_inst,
+          MODAL_MARIMBA, 1000, 1.8f, 0.8f, 0.35f, 0.48f,
+          { 0, 5, 3, 6 },    4, 4, 0.15f, BOWL(VBOWL_METAL, VMALLET_FELT), VBOWL_METAL,
+          900, 0.00f, 0.00f, 0.86f,  "b.....t.....g.t.", "..tt", 165, 0.60f,
+          NULL, NULL, "x.x.X.x.x.x.X.x.", 0.26f, 0.70f, 0 },
+    },
+    { /* ---- Gritty ---- */
+        /* shallow: driving dark industrial groove, acid-saw pluck, Reese bass, iron plate */
+        { 50, dorian,   94, 0.55f, &glead_inst, &gpad_inst, &struck_inst, NULL, &ikit_inst,
+          GLEAD_ACID,  3200, 0.42f, 3.2f, 0.75f, 0.38f,
+          { 0, 6, 3, 4, 1 }, 5, 2, 0.30f, MODAL_PLATE, 0,
+          1600, 0.11f, 0.18f, 0.74f, "B..gS..gB.b.S.tT", "tTSS", 145, 0.62f,
+          "B.b.S.tTB.b.S.TS", "BTSS", "xxXxxxXxxxXxxxXx", 0.28f, 0.18f, 1 },
+        /* deep: heavy stomping industrial, snarling detuned saw, dark iron plate */
+        { 45, aeolian,  82, 0.40f, &glead_inst, &gpad_inst, &struck_inst, NULL, &ikit_inst,
+          GLEAD_SAW,   2400, 0.65f, 3.8f, 0.70f, 0.36f,
+          { 0, 5, 6, 3, 4 }, 5, 2, 0.28f, MODAL_PLATE, 0,
+          1200, 0.12f, 0.20f, 0.78f, "B..tS..bB.g.S.t.", "t.TS", 125, 0.60f,
+          "B.tTS.bTB.gtS.TT", "tTSS", "x.Xxx.Xxx.Xxx.Xx", 0.26f, 0.14f, 1 },
+        /* abyss: crushing half-time industrial, metallic FM clang lead, iron bell */
+        { 40, phrygian, 68, 0.24f, &glead_inst, &gpad_inst, &struck_inst, NULL, &ikit_inst,
+          GLEAD_CLANG, 2600, 1.15f, 4.2f, 0.85f, 0.34f,
+          { 0, 1, 0, 6, 4 }, 5, 4, 0.30f, MODAL_BELL,  0,
+          850,  0.13f, 0.21f, 0.82f, "B.....b.S...b.t.", "..tT", 105, 0.64f,
+          "B..tS.b.Bb.tS.Tt", "tTTS", "x.X.x.X.x.X.x.X.", 0.25f, 0.10f, 1 },
+        /* depths: doom-industrial march, sub-heavy fuzz growl, iron gong/plate */
+        { 36, locrian,  58, 0.14f, &glead_inst, &gpad_inst, &struck_inst, NULL, &ikit_inst,
+          GLEAD_DOOM,  1600, 1.80f, 4.8f, 0.80f, 0.34f,
+          { 0, 1, 4, 6 },    4, 4, 0.35f, MODAL_PLATE, 0,
+          600,  0.14f, 0.22f, 0.85f, "B..b....S...B...", "..TS",  85, 0.66f,
+          "Bb..S.t.Bb.tS.T.", "ttTS", "..X.x.X...X.x.X.", 0.24f, 0.00f, 1 },
+        /* title: brooding industrial pulse, dark sub-pedal, metallic ticks, iron plate */
+        { 38, phrygian, 78, 0.12f, &glead_inst, &gpad_inst, &struck_inst, NULL, &ikit_inst,
+          GLEAD_CLANG, 2200, 0.90f, 3.6f, 0.75f, 0.32f,
+          { 0, 1, 6, 4 },    4, 4, 0.22f, MODAL_PLATE, 0,
+          750,  0.05f, 0.13f, 0.80f, "B.....g.b...S.g.", "..tS", 115, 0.58f,
+          NULL, NULL, "x.x.X.x.x.x.X.x.", 0.22f, 0.55f, 1 },
+    },
 };
 
 /* ------------------------------------------------------------------ */
@@ -169,6 +206,7 @@ static const mood_info moods[MOODS] = {
 
 static unsigned long rng = 0x9E3779B9UL;
 static int    mood = -1, pending = -1;
+static int    style, pending_style;
 static float  gain, gain_target;
 static long   step_frames, step_pos;
 static int    step, bar;
@@ -180,9 +218,14 @@ static int    fight_live;               /* the fight parts are playing */
 static int    fight_bars;               /* bars since they started */
 static float  heat;                     /* 0..1, follows fight_live slowly */
 static float  beat_pump;                /* 1 on each beat, the pad ducks under it */
+static int    glitch_bars;              /* bars left of a glitch, 0 = none */
+static float  glitch_k;                 /* its intensity */
+static int    glitch_fresh;             /* it started on this beat */
+static bend_params glitch_p;            /* what it's playing */
 
 static const music_instrument *const instruments[] = {
-    &pad_inst, &struck_inst, &bowl_inst, &drone_inst, &drum_inst, &shaker_inst
+    &pad_inst, &struck_inst, &bowl_inst, &drone_inst, &drum_inst, &shaker_inst,
+    &gpad_inst, &glead_inst, &ikit_inst
 };
 #define N_INSTRUMENTS ((int)(sizeof instruments / sizeof instruments[0]))
 
@@ -739,9 +782,10 @@ static music_instrument drum_inst = {
 #define SHAKER_WET  0.15f
 
 typedef struct {
-    int   busy;
+    int   busy, kind;
     long  wait;
     float env, dec, atk, rise, amp, gain_l, gain_r;
+    float m_ph1, m_ph2;                 /* metallic ring-mod oscillators (gritty) */
     unsigned long seed;
     dsp_biquad hp, bp;
 } shaker_voice;
@@ -765,6 +809,7 @@ shaker_play(const music_note *n)
             v = &shakers[i];
     memset(v, 0, sizeof *v);
     v->busy = 1;
+    v->kind = n->kind;
     v->wait = (long)(n->delay * RATE);
     v->env = 1;
     v->dec = (float)exp(-6.9078 / (n->decay * RATE));
@@ -773,8 +818,15 @@ shaker_play(const music_note *n)
     v->gain_l = (float)sqrt(0.5f - n->pan * 0.5f);
     v->gain_r = (float)sqrt(0.5f + n->pan * 0.5f);
     v->seed = 0x9E3779B9UL ^ xrand();
-    dsp_biquad_set(&v->hp, DSP_HIGHPASS, 2500, 0.7f, 0, RATE);
-    dsp_biquad_set(&v->bp, DSP_BANDPASS, n->freq, 1.1f, 0, RATE);
+    if (n->kind) {                      /* gritty metallic hat */
+        v->m_ph1 = frand();
+        v->m_ph2 = frand();
+        dsp_biquad_set(&v->hp, DSP_HIGHPASS, 4200, 0.8f, 0, RATE);
+        dsp_biquad_set(&v->bp, DSP_BANDPASS, n->freq * 1.25f, 1.4f, 0, RATE);
+    } else {
+        dsp_biquad_set(&v->hp, DSP_HIGHPASS, 2500, 0.7f, 0, RATE);
+        dsp_biquad_set(&v->bp, DSP_BANDPASS, n->freq, 1.1f, 0, RATE);
+    }
 }
 
 static void
@@ -794,10 +846,22 @@ shaker_render(float *out, float *wet, int frames)
             }
             v->seed = v->seed * 1664525UL + 1013904223UL;
             x = (float)((v->seed >> 9) & 0x7FFF) / 16384.0f - 1;
+            if (v->kind) {              /* metallic ring-mod crunch */
+                float m1, m2;
+                v->m_ph1 += 3187.0f / RATE;
+                v->m_ph2 += 4871.0f / RATE;
+                if (v->m_ph1 >= 1) v->m_ph1 -= 1;
+                if (v->m_ph2 >= 1) v->m_ph2 -= 1;
+                m1 = v->m_ph1 < 0.5f ? 1.0f : -1.0f;
+                m2 = v->m_ph2 < 0.5f ? 1.0f : -1.0f;
+                x = 0.65f * x + 0.35f * x * m1 * m2;
+            }
             v->atk += (1 - v->atk) * v->rise;
             v->env *= v->dec;
             y = dsp_biquad_tick(&v->bp, dsp_biquad_tick(&v->hp, x))
                 * v->atk * v->env * v->amp * SHAKER_GAIN;
+            if (v->kind)
+                y = grit(y * 2.4f) * 0.55f;
             out[i * 2] += y * v->gain_l;
             out[i * 2 + 1] += y * v->gain_r;
             wet[i] += y * SHAKER_WET;
@@ -1043,6 +1107,548 @@ static music_instrument drone_inst = {
     drone_reset, drone_play, drone_release, struck_control, drone_render
 };
 
+/* ------------------------------------------------------------------ */
+/* Instrument: gritty harmony (Reese bass, driven pad, furnace drone)  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The gritty soundtrack's harmonic bed.  Uses the same PAD_CHORD,
+ * PAD_BASS and PAD_DRONE kinds as pad_inst, but voiced for raw weight:
+ *   PAD_BASS   a growling Reese bass (widely detuned saws + sub sine,
+ *              asymmetric overdrive into a resonant lowpass);
+ *   PAD_CHORD  heavily driven detuned saw + square blend, darker and
+ *              more resonant, pumping hard under the kick in a fight;
+ *   PAD_DRONE  a churning low furnace pedal with heavy saturation and
+ *              a slow resonant sweep.
+ */
+
+#define GPAD_SLOTS 14
+
+typedef struct {
+    float freq, ph1, ph2, ph3, env, target, level, rise;
+    float s1l, s2l, s1r, s2r;
+    long  wait;
+    int   kind;
+} gpad_slot;
+
+static gpad_slot gpads[GPAD_SLOTS];
+static float     gpad_lfo, gdrone_lfo, gpad_cut = 1000;
+static float     gpad_heat, gpad_duck, gpad_pump;
+
+static void
+gpad_reset(void)
+{
+    memset(gpads, 0, sizeof gpads);
+    gpad_duck = gpad_pump = 0;
+}
+
+static void
+gpad_play(const music_note *n)
+{
+    int i, pick = -1;
+    float attack = n->decay > 0 ? n->decay : 0.45f;
+
+    if (n->kind == PAD_DRONE)
+        for (i = 0; i < GPAD_SLOTS; i++)
+            if (gpads[i].kind == PAD_DRONE && gpads[i].env > 1e-4f
+                && fabsf(gpads[i].freq - n->freq) < 0.01f) {
+                gpads[i].target = 1;
+                return;
+            }
+    for (i = 0; i < GPAD_SLOTS; i++)
+        if (gpads[i].env < 1e-4f && gpads[i].target == 0) {
+            pick = i;
+            break;
+        }
+    if (pick < 0) {
+        float least = 2;
+        for (i = 0; i < GPAD_SLOTS; i++)
+            if (gpads[i].target == 0 && gpads[i].env < least) {
+                least = gpads[i].env;
+                pick = i;
+            }
+        if (pick < 0)
+            return;
+    }
+    memset(&gpads[pick], 0, sizeof gpads[pick]);
+    gpads[pick].freq = n->freq;
+    gpads[pick].level = n->amp;
+    gpads[pick].target = 1;
+    gpads[pick].kind = n->kind;
+    gpads[pick].rise = 3.0f / (RATE * attack);
+    gpads[pick].wait = (long)(n->delay * RATE);
+    gpads[pick].ph1 = frand();
+    gpads[pick].ph2 = frand();
+    gpads[pick].ph3 = frand();
+}
+
+static void
+gpad_release(void)
+{
+    int i;
+
+    for (i = 0; i < GPAD_SLOTS; i++)
+        gpads[i].target = 0;
+}
+
+static void
+gpad_control(int ctl, float value)
+{
+    if (ctl == MCTL_CUTOFF)
+        gpad_cut = value;
+    else if (ctl == MCTL_HEAT)
+        gpad_heat = value;
+}
+
+static void
+gpad_render(float *out, float *wet, int frames)
+{
+    static float pump_dec;
+    float h = gpad_heat;
+    float chord_drive = 3.2f + 2.2f * h;
+    float drone_drive = 4.2f + 1.6f * h;
+    float bass_drive  = 2.6f + 1.4f * h;
+    svf_coef chord, drone, bass;
+    int i, k, any = 0;
+
+    for (k = 0; k < GPAD_SLOTS; k++)
+        if (gpads[k].env >= 1e-5f || gpads[k].target != 0) {
+            any = 1;
+            break;
+        }
+    if (!any) {
+        gpad_pump = 0;
+        return;
+    }
+    if (pump_dec == 0)
+        pump_dec = (float)exp(-1.0 / (0.14 * RATE));
+    for (i = 0; i < frames; i++) {
+        float dl = 0, dr = 0, dwet = 0, g;
+
+        gpad_lfo += 0.11f / RATE;
+        if (gpad_lfo >= 1) gpad_lfo -= 1;
+        gdrone_lfo += 0.031f / RATE;
+        if (gdrone_lfo >= 1) gdrone_lfo -= 1;
+        if ((i & 15) == 0) {
+            chord = svf_set(gpad_cut * 0.72f * (1 + 1.1f * h)
+                            * (0.78f + 0.22f * (float)sin(2 * PI_F * gpad_lfo)), 1.5f + 0.8f * h);
+            drone = svf_set(gpad_cut * 0.40f * (1 + 0.8f * h)
+                            * (0.55f + 0.45f * (float)sin(2 * PI_F * gdrone_lfo)), 2.2f + 0.6f * h);
+            bass  = svf_set((240.0f + gpad_cut * 0.18f) * (1 + 0.9f * h), 1.3f + 0.5f * h);
+        }
+        for (k = 0; k < GPAD_SLOTS; k++) {
+            gpad_slot *p = &gpads[k];
+            const svf_coef *c;
+            float a, b, sq, dt, drive, l, r;
+            if (p->env < 1e-5f && p->target == 0)
+                continue;
+            if (p->wait > 0) {
+                p->wait--;
+                continue;
+            }
+            p->env += (p->target - p->env)
+                      * (p->target > p->env ? p->rise : 3.0f / (RATE * 0.75f));
+            dt = p->freq / RATE;
+            if (p->kind == PAD_BASS) {
+                /* Reese bass: widely detuned saws + sub sine, asymmetric drive */
+                p->ph1 += dt * 1.0085f;
+                p->ph2 += dt * 0.9915f;
+                p->ph3 += dt;
+                if (p->ph1 >= 1) p->ph1 -= 1;
+                if (p->ph2 >= 1) p->ph2 -= 1;
+                if (p->ph3 >= 1) p->ph3 -= 1;
+                a = 2 * p->ph1 - 1 - blep(p->ph1, dt * 1.0085f);
+                b = 2 * p->ph2 - 1 - blep(p->ph2, dt * 0.9915f);
+                sq = (float)sin(2 * PI_F * p->ph3);
+                l = grit(bass_drive * (0.45f * a + 0.25f * b + 0.55f * sq) + 0.12f) - 0.10f;
+                r = grit(bass_drive * (0.25f * a + 0.45f * b + 0.55f * sq) + 0.12f) - 0.10f;
+                l = svf_lp(&bass, &p->s1l, &p->s2l, l) * p->env * p->level * 0.75f;
+                r = svf_lp(&bass, &p->s1r, &p->s2r, r) * p->env * p->level * 0.75f;
+                dl += l;
+                dr += r;
+                continue;
+            }
+            p->ph1 += dt * 1.0065f;
+            p->ph2 += dt * 0.9935f;
+            p->ph3 += dt * 0.5f;        /* sub-octave square grit */
+            if (p->ph1 >= 1) p->ph1 -= 1;
+            if (p->ph2 >= 1) p->ph2 -= 1;
+            if (p->ph3 >= 1) p->ph3 -= 1;
+            a = 2 * p->ph1 - 1 - blep(p->ph1, dt * 1.0065f);
+            b = 2 * p->ph2 - 1 - blep(p->ph2, dt * 0.9935f);
+            sq = (p->ph3 < 0.5f ? 1.0f : -1.0f)
+                 + blep(p->ph3, dt * 0.5f)
+                 - blep(p->ph3 >= 0.5f ? p->ph3 - 0.5f : p->ph3 + 0.5f, dt * 0.5f);
+            if (p->kind == PAD_DRONE) {
+                c = &drone;
+                drive = drone_drive;
+            } else {
+                c = &chord;
+                drive = chord_drive;
+            }
+            l = grit(drive * (0.62f * a + 0.26f * b + 0.22f * sq) + 0.15f) * 0.55f;
+            r = grit(drive * (0.26f * a + 0.62f * b + 0.22f * sq) + 0.15f) * 0.55f;
+            l = svf_lp(c, &p->s1l, &p->s2l, l) * p->env * p->level;
+            r = svf_lp(c, &p->s1r, &p->s2r, r) * p->env * p->level;
+            dl += l;
+            dr += r;
+            dwet += (l + r) * (p->kind == PAD_DRONE ? 0.09f : 0.15f);
+        }
+        gpad_duck += (gpad_pump - gpad_duck) * 0.008f;
+        gpad_pump *= pump_dec;
+        g = (1 + 0.18f * h) * (1 - 0.62f * h * gpad_duck);
+        out[i * 2] += dl * g;
+        out[i * 2 + 1] += dr * g;
+        wet[i] += dwet * g;
+    }
+}
+
+static music_instrument gpad_inst = {
+    gpad_reset, gpad_play, gpad_release, gpad_control, gpad_render
+};
+
+/* ------------------------------------------------------------------ */
+/* Instrument: gritty synth lead (acid, detuned saw, FM clang, doom)   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Snarling melodic synth for the gritty soundtrack:
+ *   GLEAD_ACID   saw + sub-square into a snappy resonant SVF + overdrive
+ *   GLEAD_SAW    widely detuned dual saw + asymmetric fuzz
+ *   GLEAD_CLANG  inharmonic 2-op FM metallic clang + resonant bite
+ *   GLEAD_DOOM   heavy sub-saw + octave-down square, dark fuzz growl
+ */
+
+#define GLEAD_VOICES 6
+
+typedef struct {
+    int   busy, kind;
+    float freq, ph1, ph2, ph3;
+    float amp, env, dec, fenv, fdec;
+    float fpeak, fbase, drive, res;
+    float s1, s2;
+    float gain_l, gain_r;
+    long  age;
+} glead_voice;
+
+static glead_voice glead[GLEAD_VOICES];
+static float       glead_heat;
+
+static void
+glead_reset(void)
+{
+    memset(glead, 0, sizeof glead);
+    glead_heat = 0;
+}
+
+static void
+glead_play(const music_note *n)
+{
+    glead_voice *v = NULL;
+    int i;
+    float decay = n->decay > 0.08f ? n->decay : 0.4f;
+
+    for (i = 0; i < GLEAD_VOICES; i++)
+        if (!glead[i].busy) {
+            v = &glead[i];
+            break;
+        }
+    if (v == NULL) {
+        v = &glead[0];
+        for (i = 1; i < GLEAD_VOICES; i++)
+            if (glead[i].age > v->age)
+                v = &glead[i];
+    }
+    memset(v, 0, sizeof *v);
+    v->busy = 1;
+    v->kind = n->kind;
+    v->freq = n->freq;
+    v->amp = n->amp;
+    v->env = 1.0f;
+    v->dec = (float)exp(-6.9078 / (decay * RATE));
+    v->fenv = 1.0f;
+    v->fdec = (float)exp(-6.9078 / ((decay * 0.42f + 0.06f) * RATE));
+    v->fpeak = n->hard > 400 ? n->hard : 2400;
+    v->fbase = n->kind == GLEAD_DOOM ? 180.0f : n->kind == GLEAD_CLANG ? 420.0f : 300.0f;
+    v->drive = n->tone > 0.5f ? n->tone : 3.2f;
+    v->res = 1.2f + n->bright * 2.2f;
+    v->ph1 = frand();
+    v->ph2 = frand();
+    v->ph3 = frand();
+    v->gain_l = (float)sqrt(0.5f - n->pan * 0.5f);
+    v->gain_r = (float)sqrt(0.5f + n->pan * 0.5f);
+    v->age = 0;
+}
+
+static void
+glead_control(int ctl, float value)
+{
+    if (ctl == MCTL_HEAT)
+        glead_heat = value;
+}
+
+static void
+glead_render(float *out, float *wet, int frames)
+{
+    int i, k;
+    float h = glead_heat;
+
+    for (k = 0; k < GLEAD_VOICES; k++) {
+        glead_voice *v = &glead[k];
+        svf_coef c;
+        float dt;
+        if (!v->busy)
+            continue;
+        dt = v->freq / RATE;
+        for (i = 0; i < frames; i++) {
+            float x, a, b, sq, cut, drv;
+            if ((i & 15) == 0) {
+                cut = v->fbase + (v->fpeak * (0.75f + 0.55f * v->amp) * (1 + 0.45f * h)) * v->fenv;
+                if (cut > RATE * 0.40f)
+                    cut = RATE * 0.40f;
+                c = svf_set(cut, v->res + 0.6f * h);
+            }
+            if (v->kind == GLEAD_CLANG) {
+                /* 2-op inharmonic FM metallic clang */
+                float mod;
+                v->ph1 += dt;
+                v->ph2 += dt * 2.756f;
+                if (v->ph1 >= 1) v->ph1 -= 1;
+                if (v->ph2 >= 1) v->ph2 -= 1;
+                mod = (float)sin(2 * PI_F * v->ph2) * (1.8f + 3.0f * v->fenv);
+                x = (float)sin(2 * PI_F * v->ph1 + mod);
+                a = 2 * v->ph1 - 1 - blep(v->ph1, dt);
+                x = 0.72f * x + 0.28f * a;
+            } else if (v->kind == GLEAD_SAW) {
+                v->ph1 += dt * 1.008f;
+                v->ph2 += dt * 0.992f;
+                if (v->ph1 >= 1) v->ph1 -= 1;
+                if (v->ph2 >= 1) v->ph2 -= 1;
+                a = 2 * v->ph1 - 1 - blep(v->ph1, dt * 1.008f);
+                b = 2 * v->ph2 - 1 - blep(v->ph2, dt * 0.992f);
+                x = 0.55f * a + 0.55f * b;
+            } else if (v->kind == GLEAD_DOOM) {
+                v->ph1 += dt * 0.503f;
+                v->ph2 += dt * 0.497f;
+                v->ph3 += dt * 0.25f;
+                if (v->ph1 >= 1) v->ph1 -= 1;
+                if (v->ph2 >= 1) v->ph2 -= 1;
+                if (v->ph3 >= 1) v->ph3 -= 1;
+                a = 2 * v->ph1 - 1 - blep(v->ph1, dt * 0.503f);
+                b = 2 * v->ph2 - 1 - blep(v->ph2, dt * 0.497f);
+                sq = v->ph3 < 0.5f ? 1.0f : -1.0f;
+                x = 0.45f * a + 0.45f * b + 0.35f * sq;
+            } else {                    /* GLEAD_ACID */
+                v->ph1 += dt;
+                v->ph2 += dt * 0.5f;
+                if (v->ph1 >= 1) v->ph1 -= 1;
+                if (v->ph2 >= 1) v->ph2 -= 1;
+                a = 2 * v->ph1 - 1 - blep(v->ph1, dt);
+                sq = (v->ph2 < 0.5f ? 1.0f : -1.0f)
+                     + blep(v->ph2, dt * 0.5f)
+                     - blep(v->ph2 >= 0.5f ? v->ph2 - 0.5f : v->ph2 + 0.5f, dt * 0.5f);
+                x = 0.68f * a + 0.38f * sq;
+            }
+            drv = v->drive * (0.8f + 0.5f * v->amp + 0.35f * h);
+            x = svf_lp(&c, &v->s1, &v->s2, x);
+            x = (grit(drv * x + 0.14f) - 0.12f) * v->env * v->amp * 0.42f;
+            v->env *= v->dec;
+            v->fenv *= v->fdec;
+            out[i * 2] += x * v->gain_l;
+            out[i * 2 + 1] += x * v->gain_r;
+            wet[i] += x * 0.45f;
+            v->age++;
+        }
+        if (v->env < 1e-4f)
+            v->busy = 0;
+    }
+}
+
+static music_instrument glead_inst = {
+    glead_reset, glead_play, struck_release, glead_control, glead_render
+};
+
+/* ------------------------------------------------------------------ */
+/* Instrument: industrial percussion kit                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Gritty counterpart to the hand drum, reading the same stroke letters:
+ *   B/b  overdriven sub-punch industrial kick (steep pitch drop + click)
+ *   S/s  crunchy metallic industrial snare (snappy body + driven noise)
+ *   T/t  iron anvil / pipe clang (inharmonic metallic partials + grit)
+ *   g    tight metallic rim tick / closed hat
+ */
+
+#define IKIT_VOICES 8
+#define IKIT_GAIN   0.95f
+
+typedef struct {
+    int   busy, kind;
+    long  wait, age;
+    float amp, gain_l, gain_r, wet;
+    float ph[4], inc[4], env[4], dec[4];
+    float bend, bend_dec;
+    float n_env, n_dec, n_level;
+    float drive;
+    dsp_biquad n_filter;
+    unsigned long n_seed;
+} ikit_voice;
+
+static ikit_voice ikit[IKIT_VOICES];
+
+static void
+ikit_reset(void)
+{
+    memset(ikit, 0, sizeof ikit);
+}
+
+static void
+ikit_play(const music_note *n)
+{
+    static const float clang_r[4] = { 1.000f, 1.471f, 2.089f, 2.863f };
+    ikit_voice *v = &ikit[0];
+    int i, kind = n->kind & 3;
+
+    for (i = 1; i < IKIT_VOICES; i++)
+        if (!ikit[i].busy ? v->busy || ikit[i].age > v->age : v->busy && ikit[i].age > v->age)
+            v = &ikit[i];
+    memset(v, 0, sizeof *v);
+    v->busy = 1;
+    v->kind = kind;
+    v->wait = (long)(n->delay * RATE);
+    v->n_seed = 0x517CC1B7UL ^ (unsigned long)(n->freq * 613) ^ xrand();
+    v->gain_l = (float)sqrt(0.5f - n->pan * 0.5f);
+    v->gain_r = (float)sqrt(0.5f + n->pan * 0.5f);
+
+    if (kind == STROKE_BASS) {
+        /* punchy overdriven industrial kick */
+        float f0 = n->freq * 0.45f;
+        if (f0 < 44.0f) f0 = 44.0f;
+        if (f0 > 68.0f) f0 = 68.0f;
+        v->inc[0] = f0 * SINE_N / RATE;
+        v->env[0] = 1.0f;
+        v->dec[0] = (float)exp(-6.9078 / (0.28f * RATE));
+        v->inc[1] = (f0 * 2.0f) * SINE_N / RATE;
+        v->env[1] = 0.25f;
+        v->dec[1] = (float)exp(-6.9078 / (0.09f * RATE));
+        v->bend = 3.2f;
+        v->bend_dec = (float)exp(-1.0 / (0.022f * RATE));
+        v->n_env = 1.0f;
+        v->n_dec = (float)exp(-1.0 / (0.005f * RATE));
+        v->n_level = 0.45f;
+        dsp_biquad_set(&v->n_filter, DSP_BANDPASS, 1800, 0.9f, 0, RATE);
+        v->drive = 2.6f;
+        v->amp = n->amp * 1.15f;
+        v->wet = 0.08f;
+    } else if (kind == STROKE_SLAP) {
+        /* crunchy industrial snare */
+        v->inc[0] = (n->freq * 1.45f) * SINE_N / RATE;
+        v->env[0] = 0.70f;
+        v->dec[0] = (float)exp(-6.9078 / (0.11f * RATE));
+        v->inc[1] = (n->freq * 2.73f) * SINE_N / RATE;
+        v->env[1] = 0.30f;
+        v->dec[1] = (float)exp(-6.9078 / (0.08f * RATE));
+        v->bend = 0.65f;
+        v->bend_dec = (float)exp(-1.0 / (0.015f * RATE));
+        v->n_env = 1.0f;
+        v->n_dec = (float)exp(-6.9078 / (0.16f * RATE));
+        v->n_level = 1.25f;
+        dsp_biquad_set(&v->n_filter, DSP_BANDPASS, 2200, 0.75f, 0, RATE);
+        v->drive = 3.4f;
+        v->amp = n->amp * 0.90f;
+        v->wet = 0.28f;
+    } else if (kind == STROKE_TONE) {
+        /* iron anvil / pipe clang */
+        for (i = 0; i < 4; i++) {
+            float hz = n->freq * 2.2f * clang_r[i];
+            if (hz > RATE * 0.44f) continue;
+            v->inc[i] = hz * SINE_N / RATE;
+            v->env[i] = 0.55f / (1 + 0.35f * i);
+            v->dec[i] = (float)exp(-6.9078 / ((0.26f / (1 + 0.4f * i)) * RATE));
+            v->ph[i] = 0.25f * SINE_N * (i & 1);
+        }
+        v->bend = 0.08f;
+        v->bend_dec = (float)exp(-1.0 / (0.018f * RATE));
+        v->n_env = 1.0f;
+        v->n_dec = (float)exp(-6.9078 / (0.035f * RATE));
+        v->n_level = 0.55f;
+        dsp_biquad_set(&v->n_filter, DSP_BANDPASS, 3600, 1.4f, 0, RATE);
+        v->drive = 2.4f;
+        v->amp = n->amp * 0.72f;
+        v->wet = 0.25f;
+    } else {
+        /* tight metallic rim tick / closed hat */
+        v->inc[0] = 3917.0f * SINE_N / RATE;
+        v->env[0] = 0.22f;
+        v->dec[0] = (float)exp(-6.9078 / (0.035f * RATE));
+        v->inc[1] = 5641.0f * SINE_N / RATE;
+        v->env[1] = 0.18f;
+        v->dec[1] = (float)exp(-6.9078 / (0.028f * RATE));
+        v->n_env = 1.0f;
+        v->n_dec = (float)exp(-6.9078 / (0.042f * RATE));
+        v->n_level = 0.90f;
+        dsp_biquad_set(&v->n_filter, DSP_HIGHPASS, 5200, 0.8f, 0, RATE);
+        v->drive = 2.0f;
+        v->amp = n->amp * 0.42f;
+        v->wet = 0.12f;
+    }
+}
+
+static void
+ikit_render(float *out, float *wet, int frames)
+{
+    int i, k;
+
+    for (k = 0; k < IKIT_VOICES; k++) {
+        ikit_voice *v = &ikit[k];
+        if (!v->busy)
+            continue;
+        v->age += frames;
+        for (i = 0; i < frames; i++) {
+            float y = 0, bend, x;
+            int j;
+            if (v->wait > 0) {
+                v->wait--;
+                continue;
+            }
+            bend = 1 + v->bend;
+            v->bend *= v->bend_dec;
+            for (j = 0; j < 4; j++) {
+                float ph = v->ph[j], f;
+                int t;
+                if (v->env[j] < 1e-5f)
+                    continue;
+                t = (int)ph;
+                f = ph - t;
+                y += (sine_tab[t] + (sine_tab[t + 1] - sine_tab[t]) * f) * v->env[j];
+                ph += v->inc[j] * bend;
+                while (ph >= SINE_N)
+                    ph -= SINE_N;
+                v->ph[j] = ph;
+                v->env[j] *= v->dec[j];
+            }
+            v->n_seed = v->n_seed * 1664525UL + 1013904223UL;
+            x = ((float)((v->n_seed >> 9) & 0x7FFF) / 16384.0f - 1) * v->n_env;
+            v->n_env *= v->n_dec;
+            y += dsp_biquad_tick(&v->n_filter, x) * v->n_level;
+            y = grit(y * v->drive) * v->amp * IKIT_GAIN * 0.65f;
+            out[i * 2] += y * v->gain_l;
+            out[i * 2 + 1] += y * v->gain_r;
+            wet[i] += y * v->wet;
+        }
+        if (v->wait <= 0) {
+            float e = v->n_env + v->env[0] + v->env[1] + v->env[2] + v->env[3];
+            if (e < 1e-4f)
+                v->busy = 0;
+        }
+    }
+}
+
+static music_instrument ikit_inst = {
+    ikit_reset, ikit_play, struck_release, struck_control, ikit_render
+};
+
 /* strike a note on an instrument */
 static void
 strike_on(const music_instrument *inst, int kind, float freq, float amp, float hard,
@@ -1124,7 +1730,7 @@ static const int var_pool[] = { V_INVERT, V_RETRO, V_AUG, V_THIN, V_ORN, V_UP, V
 enum { P_FREE = -1, P_INTERLUDE = -2 };
 #define FORM_MAX 6
 
-static motif  bank[MOODS][BANK];
+static motif  bank[MUSIC_STYLES][MOODS][BANK];
 static int    form[FORM_MAX], form_var[FORM_MAX], form_n, form_pos;
 static motif  phrase;                   /* the phrase being played */
 static int    phrase_on, phrase_kind, phrase_step, phrase_anchor, phrase_var;
@@ -1354,7 +1960,7 @@ prog_new(const mood_info *mi)
 static int
 prog_next(const mood_info *mi)
 {
-    int m = (int)(mi - moods), l, i;
+    int m = (int)(mi - moods[style]), l, i;
 
     if (prog_pos == PROG_LEN) {
         prog_pos = 0;
@@ -1379,7 +1985,7 @@ prog_next(const mood_info *mi)
 static void
 new_chord(const mood_info *mi, int fresh)
 {
-    int deg, k, notes;
+    int m = (int)(mi - moods[style]), deg, k, notes;
     float level;
 
     if (fresh)                          /* a new mood: a new progression */
@@ -1389,29 +1995,40 @@ new_chord(const mood_info *mi, int fresh)
     mi->harmony->release();
     if (mi->pad_level <= 0 && mi->bass_level <= 0)
         goto bowls;                     /* the title: no pads */
-    notes = frand() < seventh_prob[mi - moods] ? 4 : 3;
+    notes = frand() < seventh_prob[m] ? 4 : 3;
     level = notes == 4 ? mi->pad_level * 0.8f : mi->pad_level;
-    /*
-     * Some chords are strummed: the notes roll in one after another, up
-     * or down, each quick to speak.  The rest swell in, but every note on
-     * a swell of its own length, so they never move as one block.
-     */
-    if (frand() < strum_prob[mi - moods]) {
-        float gap = 0.18f + 0.17f * frand();    /* s between strings */
-        int down = xrand() & 1;
+    if (style == MUSIC_STYLE_GRITTY) {
+        /* punchier, darker voicings: tighter entry and power-chord anchor */
         for (k = 0; k < notes; k++)
             pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, PAD_CHORD,
-                     gap * (down ? notes - 1 - k : k) * (0.8f + 0.4f * frand()),
-                     0.12f + 0.15f * frand());
-    } else
-        for (k = 0; k < notes; k++)
-            pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, PAD_CHORD,
-                     0.15f * frand(), 0.9f + 0.9f * frand());
-    pad_note(mi, midi_hz(degree_note(mi, deg, 0)), mi->bass_level, PAD_BASS, 0, 1.2f);
-    /* the pedal: the mood's root and its fifth, low, held through every chord */
-    pad_note(mi, midi_hz(mi->root), mi->pad_level * DRONE_PEDAL, PAD_DRONE, 0, 3.0f);
-    pad_note(mi, midi_hz(mi->root) * 1.4983f, mi->pad_level * DRONE_PEDAL * 0.6f,
-             PAD_DRONE, 0, 3.0f);
+                     0.04f * k, 0.25f + 0.35f * frand());
+        pad_note(mi, midi_hz(degree_note(mi, deg, 0)), mi->bass_level, PAD_BASS, 0, 0.20f);
+        pad_note(mi, midi_hz(mi->root), mi->pad_level * DRONE_PEDAL, PAD_DRONE, 0, 1.8f);
+        pad_note(mi, midi_hz(mi->root) * 1.4983f, mi->pad_level * DRONE_PEDAL * 0.65f,
+                 PAD_DRONE, 0, 1.8f);
+    } else {
+        /*
+         * Some chords are strummed: the notes roll in one after another, up
+         * or down, each quick to speak.  The rest swell in, but every note on
+         * a swell of its own length, so they never move as one block.
+         */
+        if (frand() < strum_prob[m]) {
+            float gap = 0.18f + 0.17f * frand();    /* s between strings */
+            int down = xrand() & 1;
+            for (k = 0; k < notes; k++)
+                pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, PAD_CHORD,
+                         gap * (down ? notes - 1 - k : k) * (0.8f + 0.4f * frand()),
+                         0.12f + 0.15f * frand());
+        } else
+            for (k = 0; k < notes; k++)
+                pad_note(mi, midi_hz(degree_note(mi, deg + 2 * k, 1)), level, PAD_CHORD,
+                         0.15f * frand(), 0.9f + 0.9f * frand());
+        pad_note(mi, midi_hz(degree_note(mi, deg, 0)), mi->bass_level, PAD_BASS, 0, 1.2f);
+        /* the pedal: the mood's root and its fifth, low, held through every chord */
+        pad_note(mi, midi_hz(mi->root), mi->pad_level * DRONE_PEDAL, PAD_DRONE, 0, 3.0f);
+        pad_note(mi, midi_hz(mi->root) * 1.4983f, mi->pad_level * DRONE_PEDAL * 0.6f,
+                 PAD_DRONE, 0, 3.0f);
+    }
 bowls:
     if (mi->drone != NULL) {            /* a bowl sings the root */
         music_note n;
@@ -1421,9 +2038,13 @@ bowls:
         n.kind = mi->drone_kind;
         mi->drone->play(&n);
     }
-    /* and a struck bowl rings the change in, an octave over the bass */
-    strike_on(mi->bells, mi->bell_kind, midi_hz(degree_note(mi, deg, 1)),
-              0.45f, 2000, 5.0f, 0.5f, 0.5f, (frand() - 0.5f) * 0.6f);
+    /* and a struck bowl (or iron plate/bell in gritty mode) rings the change in */
+    if (style == MUSIC_STYLE_GRITTY)
+        strike_on(mi->bells, mi->bell_kind, midi_hz(degree_note(mi, deg, 0)),
+                  0.38f, 4800, 3.6f, 0.35f, 0.65f, (frand() - 0.5f) * 0.7f);
+    else
+        strike_on(mi->bells, mi->bell_kind, midi_hz(degree_note(mi, deg, 1)),
+                  0.45f, 2000, 5.0f, 0.5f, 0.5f, (frand() - 0.5f) * 0.6f);
 }
 
 static int
@@ -1470,9 +2091,61 @@ fold(int deg)
 
 /* make up a motif in the mood's character */
 static void
-gen_motif(const mood_info *mi, motif *m)
+gen_motif(const mood_info *mi, motif *m, int gritty)
 {
     int n, i, j, shape, d;
+
+    if (gritty) {
+        /* punchier, syncopated, angular riff motifs for the gritty soundtrack */
+        m->len = mi->density > 0.25f && frand() < 0.7f ? 8 : 16;
+        n = 3 + (int)(mi->density * 5 * (m->len / 8)) + (int)(xrand() % 2);
+        if (n > 8)
+            n = 8;
+        m->at[0] = 0;
+        for (i = 1; i < n; ) {
+            int s = 1 + (int)(xrand() % (unsigned long)(m->len - 1));
+            if ((s & 1) && frand() < 0.25f)     /* keep syncopated offbeats */
+                continue;
+            for (j = 0; j < i && m->at[j] != s; j++)
+                ;
+            if (j == i)
+                m->at[i++] = (signed char) s;
+        }
+        for (i = 1; i < n; i++)
+            for (j = i; j > 0 && m->at[j - 1] > m->at[j]; j--) {
+                signed char t = m->at[j]; m->at[j] = m->at[j - 1]; m->at[j - 1] = t;
+            }
+        /* contour: pedal riff, descending dread, angular stab, or phrygian grind */
+        shape = (int)(xrand() % 4);
+        m->deg[0] = (signed char)(shape == 0 ? 0 : 2 * (int)(xrand() % 3));
+        for (i = 1; i < n; i++) {
+            if (shape == 0) {                   /* pedal riff */
+                static const signed char jumps[] = { 1, 3, 4, -1, 5, 2, -2 };
+                d = (i & 1) ? jumps[xrand() % 7] : 0;
+            } else if (shape == 1) {            /* descending dread */
+                float r = frand();
+                int dir = frand() < 0.22f ? 1 : -1;
+                d = m->deg[i - 1] + dir * (r < 0.45f ? 1 : r < 0.80f ? 2 : 3);
+            } else if (shape == 2) {            /* angular stab */
+                float r = frand();
+                int dir = (i & 1) ? 1 : -1;
+                d = m->deg[i - 1] + dir * (r < 0.35f ? 1 : r < 0.70f ? 2 : 4);
+            } else {                            /* tight dark grind */
+                static const signed char grind[] = { 0, 1, 0, -1, 1, 3, 0, -2 };
+                d = grind[(i + (int)(xrand() % 3)) & 7];
+            }
+            m->deg[i] = (signed char)(d < -6 ? -6 : d > 7 ? 7 : d);
+        }
+        /* land on root, 5th or b2/b6 tension */
+        d = m->deg[n - 1];
+        if (((d % 7) + 7) % 7 != 0 && ((d % 7) + 7) % 7 != 4 && ((d % 7) + 7) % 7 != 1)
+            m->deg[n - 1] = 0;
+        for (i = 0; i < n; i++)
+            m->acc[i] = (unsigned char)(m->at[i] % 4 == 0
+                                        || (i > 0 && m->at[i] - m->at[i - 1] >= 3));
+        m->n = n;
+        return;
+    }
 
     m->len = mi->density > 0.3f && (xrand() & 1) ? 8 : 16;
     n = 2 + (int)(mi->density * 5 * (m->len / 8)) + (int)(xrand() % 2);
@@ -1609,7 +2282,12 @@ new_form(int first)
     static const char *const forms[] = {
         "AaBa", "ABab", "AaaI", "AbaI", "FAaI", "AaBbI", "IAaBa", "AFaI",
     };
-    const char *f = first ? "IAaBa" : forms[xrand() % (sizeof forms / sizeof forms[0])];
+    static const char *const gforms[] = {
+        "AAaB", "AaAB", "ABaB", "AAbI", "AaaB", "FAaB", "AaBa", "ABbI",
+    };
+    const char *f = style == MUSIC_STYLE_GRITTY
+        ? (first ? "AaBa" : gforms[xrand() % (sizeof gforms / sizeof gforms[0])])
+        : (first ? "IAaBa" : forms[xrand() % (sizeof forms / sizeof forms[0])]);
     int a = (int)(xrand() % BANK), b = (a + 1 + (int)(xrand() % (BANK - 1))) % BANK;
 
     for (form_n = 0; f[form_n] && form_n < FORM_MAX; form_n++) {
@@ -1627,7 +2305,7 @@ new_form(int first)
     }
     form_pos = 0;
     if (!first && mood >= 0 && frand() < 0.35f)  /* themes drift over time */
-        mutate_motif(&bank[mood][xrand() % BANK]);
+        mutate_motif(&bank[style][mood][xrand() % BANK]);
 }
 
 static void
@@ -1645,7 +2323,7 @@ start_phrase(const mood_info *mi)
     phrase_step = 0;
     phrase_on = 1;
     if (phrase_kind >= 0) {
-        vary(&bank[mi - moods][phrase_kind], phrase_var, &phrase);
+        vary(&bank[style][mi - moods[style]][phrase_kind], phrase_var, &phrase);
         phrase_anchor = anchor_near((phrase_var & V_UP) ? 9 : 7);
     } else
         phrase.len = 16;                /* free and interludes: two bars */
@@ -1699,13 +2377,21 @@ melody_step(const mood_info *mi)
                 }
             }
         }
-    } else if (phrase_kind == P_INTERLUDE) {   /* arpeggiate the chord, softly */
+    } else if (phrase_kind == P_INTERLUDE) {   /* arpeggiate or dark ostinato */
         int every = mi->density > 0.25f ? 2 : 4;
-        if (phrase_step % every == 0)
-            strike(mi, mi->kind,
-                   midi_hz(degree_note(mi, chord_deg + arp[(phrase_step / every) % 8], 1)),
-                   mi->mel_level * 0.35f, mi->hard * 0.6f, mi->decay, mi->tone,
-                   mi->bright * 0.8f, (frand() - 0.5f) * 0.8f);
+        if (phrase_step % every == 0) {
+            if (style == MUSIC_STYLE_GRITTY) {
+                static const int garp[] = { 0, 0, 4, 1, 0, 0, 3, 6 };
+                strike(mi, mi->kind,
+                       midi_hz(degree_note(mi, chord_deg + garp[(phrase_step / every) % 8], 1)),
+                       mi->mel_level * 0.55f, mi->hard * 0.75f, mi->decay * 0.75f,
+                       mi->tone, mi->bright, (frand() - 0.5f) * 0.6f);
+            } else
+                strike(mi, mi->kind,
+                       midi_hz(degree_note(mi, chord_deg + arp[(phrase_step / every) % 8], 1)),
+                       mi->mel_level * 0.35f, mi->hard * 0.6f, mi->decay, mi->tone,
+                       mi->bright * 0.8f, (frand() - 0.5f) * 0.8f);
+        }
     } else {                            /* free: wander the scale */
         float p = mi->density * (strong ? 1.5f : step % 2 == 0 ? 1.0f : 0.5f);
         if (frand() < p) {
@@ -1721,7 +2407,8 @@ melody_step(const mood_info *mi)
     }
     if (++phrase_step >= phrase.len) {
         phrase_on = 0;
-        rest_left = (int)((1 - mi->density) * 8) + (int)(xrand() % 4);
+        rest_left = (int)((1 - mi->density) * (style == MUSIC_STYLE_GRITTY && fight_live ? 4 : 8))
+                    + (int)(xrand() % 4);
     }
 }
 
@@ -1732,7 +2419,7 @@ chord_bars(const mood_info *mi)
     return fight_live ? (mi->bars_per_chord + 1) / 2 : mi->bars_per_chord;
 }
 
-/* a hand stroke on the drum: 'B' 'T' 'S' (soft in lower case) or 'g' */
+/* a stroke on the mood's percussion: 'B' 'T' 'S' (soft in lower case) or 'g' */
 static void
 drum_hit(const mood_info *mi, char c, int pos, float delay)
 {
@@ -1751,7 +2438,7 @@ drum_hit(const mood_info *mi, char c, int pos, float delay)
     n.freq = mi->drum_hz * (0.985f + 0.03f * frand());
     n.pan = (pos & 1 ? 0.12f : -0.18f) + 0.06f * (frand() - 0.5f);    /* two hands */
     n.delay = delay;
-    drum_inst.play(&n);
+    mi->perc->play(&n);
 }
 
 /*
@@ -1764,6 +2451,7 @@ drum_step(const mood_info *mi)
 {
     static int fill;
     float sixteenth = step_frames * 0.5f / RATE;
+    float swing = style == MUSIC_STYLE_GRITTY ? 0.04f : DRUM_SWING;
     const char *bar_part = fight_live ? mi->fight_drums : mi->drums;
     const char *fill_part = fight_live ? mi->fight_fill : mi->drum_fill;
     int half;
@@ -1776,8 +2464,9 @@ drum_step(const mood_info *mi)
     for (half = 0; half < 2; half++) {
         int pos = step * 2 + half;
         char c = fill && fill_part != NULL && pos >= 12 ? fill_part[pos - 12] : bar_part[pos];
-        float delay = 0.002f + 0.006f * frand()
-                      + half * sixteenth * (1 + DRUM_SWING);
+        float jitter = style == MUSIC_STYLE_GRITTY ? 0.001f + 0.002f * frand()
+                                                   : 0.002f + 0.006f * frand();
+        float delay = jitter + half * sixteenth * (1 + swing);
         if (c == '.' || (c == 'g' && frand() >= (fight_live ? 0.8f : 0.5f)))
             continue;
         if (c == 'S' && frand() < (fight_live ? 0.3f : 0.2f)) {
@@ -1788,11 +2477,12 @@ drum_step(const mood_info *mi)
     }
 }
 
-/* the shaker's part for this eighth, as loud as the fight has got */
+/* the shaker/hat's part for this eighth, as loud as the fight has got */
 static void
 shaker_step(const mood_info *mi)
 {
     float sixteenth = step_frames * 0.5f / RATE;
+    float swing = style == MUSIC_STYLE_GRITTY ? 0.04f : DRUM_SWING;
     float level = heat > mi->shaker_rest ? heat : mi->shaker_rest;
     int half;
 
@@ -1805,12 +2495,14 @@ shaker_step(const mood_info *mi)
         if (c == '.')
             continue;
         memset(&n, 0, sizeof n);
+        n.kind = mi->shaker_kind;
         n.amp = mi->shaker_level * level * (c == 'X' ? 1.0f : 0.5f) * (0.85f + 0.3f * frand());
         n.freq = 6500 * (0.92f + 0.16f * frand());
-        n.hard = c == 'X' ? 0.009f : 0.005f;            /* swell, s */
-        n.decay = c == 'X' ? 0.11f : 0.06f;
+        n.hard = mi->shaker_kind ? 0.0012f : (c == 'X' ? 0.009f : 0.005f);
+        n.decay = mi->shaker_kind ? (c == 'X' ? 0.085f : 0.038f)
+                                  : (c == 'X' ? 0.11f : 0.06f);
         n.pan = 0.35f + 0.1f * (frand() - 0.5f);
-        n.delay = 0.001f + 0.004f * frand() + half * sixteenth * (1 + DRUM_SWING);
+        n.delay = 0.001f + 0.004f * frand() + half * sixteenth * (1 + swing);
         shaker_inst.play(&n);
     }
 }
@@ -1836,8 +2528,96 @@ fight_step(const mood_info *mi)
         fight_live = 0;
     if (step == 0 && fight_live)
         fight_bars++;
-    if ((step & 1) == 0)
+    if ((step & 1) == 0) {
         beat_pump = 1;
+        gpad_pump = 1;
+    }
+}
+
+/*
+ * Glitches.  For a bar or two the bender (bender.c) takes over the music:
+ * it stutters the last beat in slices, plays them out of order, at odd
+ * rates or backwards, and grinds them through a corruption that changes
+ * as it goes: on each beat the effect may swap for another, or drop out
+ * and leave the bare stutter.  The dice are rolled from `intensity`: near
+ * 0 a light stutter, near 1 the lot.  The title mood rolls one now and
+ * then on its own.
+ */
+#define TITLE_GLITCH_PROB 0.20f         /* per bar, when none is going */
+#define GLITCH_FX_SWAP    0.55f         /* per beat, the effect is rerolled */
+#define GLITCH_FX_NONE    0.25f         /* a reroll leaves it out */
+
+/* roll the corruption: an effect and how hard it works, or none */
+static void
+glitch_fx(void)
+{
+    static const int fxs[] = { BEND_FX_DECIMATE, BEND_FX_DESTROY, BEND_FX_FILTER };
+
+    glitch_p.fx = frand() < GLITCH_FX_NONE ? BEND_FX_NONE : fxs[xrand() % 3];
+    glitch_p.corrupt = 0.2f + 0.7f * glitch_k * frand();
+}
+
+static void
+glitch_start(float intensity, int bars)
+{
+    float k = intensity < 0 ? 0 : intensity > 1 ? 1 : intensity;
+
+    memset(&glitch_p, 0, sizeof glitch_p);
+    glitch_k = k;
+    glitch_p.mix = 0.55f + 0.45f * k;
+    glitch_p.beats = frand() < 0.3f ? 2 : 1;
+    glitch_p.repeats = (int)(frand() * (1 + k * 3.9f));
+    glitch_p.bend = k * (0.3f + 0.7f * frand());
+    glitch_p.brk = k * frand();
+    glitch_p.freeze = frand() < 0.3f * k;
+    glitch_fx();
+    if (glitch_p.fx == BEND_FX_NONE)        /* it opens with something */
+        glitch_p.fx = BEND_FX_DECIMATE + (int)(xrand() % 3);
+    bender_set(&glitch_p);
+    glitch_bars = bars < 1 ? 1 : bars;
+    glitch_fresh = 1;
+}
+
+/* on a beat, in a glitch: maybe swap the effect */
+static void
+glitch_beat(void)
+{
+    if (glitch_bars > 0 && !glitch_fresh && frand() < GLITCH_FX_SWAP) {
+        glitch_fx();
+        bender_set(&glitch_p);
+    }
+    glitch_fresh = 0;
+}
+
+static void
+glitch_stop(void)
+{
+    bend_params p;
+
+    memset(&p, 0, sizeof p);            /* mix 0: the music as it is */
+    p.beats = 1;
+    bender_set(&p);
+    glitch_bars = 0;
+}
+
+/* at a bar line: end a glitch that's run its course, or start one */
+static void
+glitch_bar(void)
+{
+    if (glitch_bars > 0 && --glitch_bars == 0)
+        glitch_stop();
+    else if (glitch_bars == 0) {
+        if (mood == MUSIC_TITLE) {
+            float p = style == MUSIC_STYLE_GRITTY ? 0.25f : TITLE_GLITCH_PROB;
+            if (frand() < p)
+                glitch_start(0.35f + 0.65f * frand(), frand() < 0.7f ? 1 : 2);
+        } else if (style == MUSIC_STYLE_GRITTY) {
+            /* occasional subtle corrosion in deep zones or fights */
+            float p = fight_live ? 0.08f : mood == 2 ? 0.06f : mood == 3 ? 0.09f : 0.0f;
+            if (p > 0 && frand() < p)
+                glitch_start(0.25f + 0.35f * frand(), 1);
+        }
+    }
 }
 
 static void
@@ -1846,38 +2626,54 @@ on_step(void)
     const mood_info *mi;
 
     if (step == 0) {                        /* bar line */
-        if (pending != mood) {
+        if (pending != mood || pending_style != style) {
+            int k;
             mood = pending;
+            style = pending_style;
+            if (glitch_bars > 0)
+                glitch_stop();              /* a new mood/style starts clean */
+            for (k = 0; k < N_INSTRUMENTS; k++)
+                instruments[k]->release();  /* let old pads/bowls/drones fade */
             if (mood < 0) {
-                int k;
                 gain_target = 0;
-                for (k = 0; k < N_INSTRUMENTS; k++)
-                    instruments[k]->release();
                 return;
             }
+            mi = &moods[style][mood];
             gain_target = 1;
             bar = 0;
             mel_deg = 7;
             phrase_on = 0;
             rest_left = 0;
             memset(echoes, 0, sizeof echoes);
-            new_form(1);                    /* open with an interlude */
-            step_frames = (long)(RATE * 60 / moods[mood].bpm / 2);
-            new_chord(&moods[mood], 1);
-        } else if (mood >= 0 && bar % chord_bars(&moods[mood]) == 0)
-            new_chord(&moods[mood], 0);
-        if (mood >= 0 && frand() < moods[mood].bell_prob) {
-            mi = &moods[mood];
-            strike_on(mi->bells, mi->bell_kind,
-                   midi_hz(degree_note(mi, chord_deg + (xrand() & 1 ? 4 : 2), 1)),
-                   0.32f, 2000, 3.5f, 0.5f, 0.5f, (frand() - 0.5f));
+            new_form(1);
+            step_frames = (long)(RATE * 60 / mi->bpm / 2);
+            new_chord(mi, 1);
+        } else if (mood >= 0 && bar % chord_bars(&moods[style][mood]) == 0)
+            new_chord(&moods[style][mood], 0);
+        if (mood >= 0)
+            glitch_bar();
+        if (mood >= 0 && frand() < moods[style][mood].bell_prob) {
+            mi = &moods[style][mood];
+            if (style == MUSIC_STYLE_GRITTY)
+                strike_on(mi->bells, mi->bell_kind,
+                          midi_hz(degree_note(mi, chord_deg + (xrand() & 1 ? 4 : 1), 0)),
+                          0.30f, 4200, 2.8f, 0.4f, 0.6f, (frand() - 0.5f));
+            else
+                strike_on(mi->bells, mi->bell_kind,
+                          midi_hz(degree_note(mi, chord_deg + (xrand() & 1 ? 4 : 2), 1)),
+                          0.32f, 2000, 3.5f, 0.5f, 0.5f, (frand() - 0.5f));
         }
     }
+    if ((step & 1) == 0) {
+        glitch_beat();
+        bender_beat();                      /* the bender's clock */
+    }
     if (mood >= 0) {
-        fight_step(&moods[mood]);
-        drum_step(&moods[mood]);
-        shaker_step(&moods[mood]);
-        melody_step(&moods[mood]);
+        mi = &moods[style][mood];
+        fight_step(mi);
+        drum_step(mi);
+        shaker_step(mi);
+        melody_step(mi);
     }
 }
 
@@ -1890,28 +2686,32 @@ music_reset(unsigned long seed)
 {
     rng = seed ? seed : 0x9E3779B9UL;
     mood = pending = -1;
+    style = pending_style = MUSIC_STYLE_ORIGINAL;
     gain = gain_target = 0;
     step = bar = 0;
     step_pos = 0;
     step_frames = (long)(RATE / 2);
     {
-        int m, k;
-        for (m = 0; m < MOODS; m++)     /* each mood's themes for this game */
-            for (k = 0; k < BANK; k++)
-                gen_motif(&moods[m], &bank[m][k]);
+        int s, m, k;
+        for (s = 0; s < MUSIC_STYLES; s++)
+            for (m = 0; m < MOODS; m++)     /* each style & mood's themes for this game */
+                for (k = 0; k < BANK; k++)
+                    gen_motif(&moods[s][m], &bank[s][m][k], s == MUSIC_STYLE_GRITTY);
     }
     phrase_on = 0;
     form_n = form_pos = 0;
     rest_left = 0;
     fight_target = fight_live = fight_bars = 0;
-    heat = beat_pump = 0;
+    heat = beat_pump = gpad_pump = 0;
     memset(echoes, 0, sizeof echoes);
+    glitch_bars = glitch_fresh = 0;
+    bender_reset(seed);
     {
         int k;
         for (k = 0; k < N_INSTRUMENTS; k++)
             instruments[k]->reset();
     }
-    dsp_reverb_init(&reverb, moods[0].reverb_fb, 0.3f);
+    dsp_reverb_init(&reverb, moods[0][0].reverb_fb, 0.3f);
 }
 
 void
@@ -1937,9 +2737,22 @@ music_set_mood(int m)
 }
 
 void
+music_set_style(int s)
+{
+    pending_style = s < 0 ? 0 : s >= MUSIC_STYLES ? MUSIC_STYLES - 1 : s;
+}
+
+void
 music_set_fight(int on)
 {
     fight_target = on != 0;
+}
+
+void
+music_glitch(float intensity, int bars)
+{
+    if (mood >= 0 || pending >= 0)
+        glitch_start(intensity, bars);
 }
 
 /* sub-block size: notes still start on the exact frame of their step */
@@ -1948,7 +2761,7 @@ music_set_fight(int on)
 void
 music_render(float *dry, float *send, int frames)
 {
-    const mood_info *mi = &moods[mood >= 0 ? mood : pending >= 0 ? pending : 0];
+    const mood_info *mi = &moods[style][mood >= 0 ? mood : pending >= 0 ? pending : 0];
     float glide = 1.0f / (RATE * 1.5f);        /* overall fade */
     float out[BLOCK * 2], wet[BLOCK];
     int pos = 0, i, k;
@@ -1966,7 +2779,7 @@ music_render(float *dry, float *send, int frames)
                 step = 0;
                 bar++;
             }
-            mi = &moods[mood >= 0 ? mood : pending >= 0 ? pending : 0];
+            mi = &moods[style][mood >= 0 ? mood : pending >= 0 ? pending : 0];
         }
         n = frames - pos;
         if (n > step_pos)
@@ -1986,17 +2799,27 @@ music_render(float *dry, float *send, int frames)
             instruments[k]->render(out, wet, n);
         }
         reverb.feedback = mi->reverb_fb;
+        reverb.damp = style == MUSIC_STYLE_GRITTY ? 0.48f : 0.30f;
         for (i = 0; i < n; i++) {
-            float wl, wr;
+            float wl, wr, l, r;
             /* overall fade in/out */
             if (gain < gain_target)
                 gain = gain + glide > gain_target ? gain_target : gain + glide;
             else if (gain > gain_target)
                 gain = gain - glide < gain_target ? gain_target : gain - glide;
             dsp_reverb_tick(&reverb, wet[i] * 0.04f, &wl, &wr);
-            dry[(pos + i) * 2]     += (out[i * 2] + wl * 1.2f) * gain * 0.5f;
-            dry[(pos + i) * 2 + 1] += (out[i * 2 + 1] + wr * 1.2f) * gain * 0.5f;
+            l = (out[i * 2] + wl * 1.2f) * gain * 0.5f;
+            r = (out[i * 2 + 1] + wr * 1.2f) * gain * 0.5f;
+            if (style == MUSIC_STYLE_GRITTY) {  /* subtle dark bus glue */
+                l = grit(l * 1.25f) * 0.85f;
+                r = grit(r * 1.25f) * 0.85f;
+            }
+            out[i * 2]     = l;
+            out[i * 2 + 1] = r;
         }
+        bender_process(out, n);                 /* glitches, if any */
+        for (i = 0; i < n * 2; i++)
+            dry[pos * 2 + i] += out[i];
         step_pos -= n;
         pos += n;
     }

@@ -59,6 +59,12 @@ void	put_mdepth(void *vp);
 int	get_mdepth(void *vp, WINDOW *win);
 static const char *mdepth_name(void);
 static void	mdepth_next(void);
+/* the soundtrack style: Original or Gritty */
+static int	music_style_opt;	/* o_opt only; the value is the sound module's */
+void	put_mstyle(void *vp);
+int	get_mstyle(void *vp, WINDOW *win);
+static const char *mstyle_name(void);
+static void	mstyle_next(void);
 #endif
 
 /*
@@ -150,6 +156,8 @@ OPTION	optlist[] = {
 		 &slider_music,	put_slider,	get_slider	},
     {"musicdepth", "Music depth",
 		 &music_depth_opt,	put_mdepth,	get_mdepth	},
+    {"musicstyle", "Music style",
+		 &music_style_opt,	put_mstyle,	get_mstyle	},
 #endif
 };
 
@@ -455,6 +463,64 @@ get_mdepth(void *vp, WINDOW *win)
 }
 
 /*
+ * Music style: Original or Gritty soundtrack.
+ * The options screen toggles it; ROGUEOPTS takes musicstyle=gritty.
+ */
+static const char *
+mstyle_name(void)
+{
+    static const char *const shown[SND_STYLES] = {
+	"Original", "Gritty"
+    };
+    return shown[snd_get_music_style()];
+}
+
+static void
+mstyle_next(void)
+{
+    snd_set_music_style((snd_get_music_style() + 1) % SND_STYLES);
+    snd_save_settings(sound_settings_file());
+}
+
+void
+put_mstyle(void *vp)
+{
+    (void) vp;
+    waddstr(hw, mstyle_name());
+}
+
+int
+get_mstyle(void *vp, WINDOW *win)
+{
+    int oy, ox, c;
+
+    (void) vp;
+    getyx(win, oy, ox);
+    for (;;)
+    {
+	wmove(win, oy, ox);
+	waddstr(win, mstyle_name());
+	wclrtoeol(win);
+	waddstr(win, "   (any key: next, Enter: keep)");
+	wmove(win, oy, ox);
+	wrefresh(win);
+	c = opt_readchar();
+	if (c == '\n' || c == '\r' || c == ESCAPE || c == '-')
+	    break;
+	mstyle_next();
+    }
+    wmove(win, oy, ox);
+    waddstr(win, mstyle_name());
+    wclrtoeol(win);
+    if (c == ESCAPE)
+	return QUIT;
+    if (c == '-')
+	return MINUS;
+    waddch(win, '\n');
+    return NORM;
+}
+
+/*
  * put_slider:
  *	Draw a volume as a bar, e.g. [##########----------]  50%
  */
@@ -544,6 +610,8 @@ opt_line_end(OPTION *op)
 	len = (int) strlen(inv_t_name[*(int *) op->o_opt]);
     else if (op->o_putfunc == put_mdepth)
 	len = (int) strlen(mdepth_name());
+    else if (op->o_putfunc == put_mstyle)
+	len = (int) strlen(mstyle_name());
     else
 	len = (int) strlen((char *) op->o_opt);
     return opt_value_col(op) + (len < 5 ? 5 : len) - 1;
@@ -631,6 +699,11 @@ option_mouse()
 	mdepth_next();
 	opt_redraw_value(hit);
     }
+    else if (hit != NULL && click && hit->o_putfunc == put_mstyle)
+    {
+	mstyle_next();
+	opt_redraw_value(hit);
+    }
     else if (hit != NULL && released && opt_press_row == index && opt_is_text(hit)
 	     && !(opt_editing && index == opt_current))
 	key = '\n', opt_jump = index;
@@ -704,6 +777,8 @@ opt_activate(int row)
 	inv_type = (inv_type + 1) % (INV_CLEAR + 1);
     else if (op->o_putfunc == put_mdepth)
 	mdepth_next();
+    else if (op->o_putfunc == put_mstyle)
+	mstyle_next();
     else if (op->o_putfunc == put_search_limit)
     {
         wmove(hw, row, opt_value_col(op));
@@ -1169,6 +1244,19 @@ parse_opts(char *str)
 			if ((int) strlen(snd_music_depth_name(d)) == (int)(sp - str)
 			    && EQSTR(str, snd_music_depth_name(d), (int)(sp - str)))
 			    snd_set_music_depth(d);
+		}
+		else if (op->o_putfunc == put_mstyle)	/* musicstyle=gritty */
+		{
+		    int s;
+
+		    for (str = sp; *str == '='; str++)
+			continue;
+		    for (sp = str; isalpha(*sp); sp++)
+			continue;
+		    for (s = 0; s < SND_STYLES; s++)
+			if ((int) strlen(snd_music_style_name(s)) == (int)(sp - str)
+			    && EQSTR(str, snd_music_style_name(s), (int)(sp - str)))
+			    snd_set_music_style(s);
 		}
 #endif
 		else				/* string option */

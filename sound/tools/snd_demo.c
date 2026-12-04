@@ -85,24 +85,27 @@ print_levels(const char *name, levels *lv)
 
 /* offline: run the music engine for each mood, write it to a WAV file */
 static int
-music_wav(const char *path, int secs)
+music_wav(const char *path, int secs, int style, int fight)
 {
     static float dry[1024 * 2], send[1024 * 2];
     static short buf[1024 * 2];
-    static const char *const names[] = { "shallow", "deep", "abyss", "depths", "fadeout" };
-    long frames = (long)secs * SND_RATE, done, total = 4 * frames + 4L * SND_RATE;
+    static const char *const names[] = { "title", "shallow", "deep", "abyss", "depths", "fadeout" };
+    static const int order[] = { MUSIC_TITLE, 0, 1, 2, 3, -1 };
+    long frames = (long)secs * SND_RATE, done, total = 5 * frames + 4L * SND_RATE;
     FILE *fp = wav_open(path, total);
     levels lv;
-    int mood, i;
+    int idx, i;
     clock_t t0 = clock();
 
     if (fp == NULL)
         return 1;
     memset(&lv, 0, sizeof lv);
     music_reset(12345);
-    for (mood = 0; mood <= 4; mood++) {
-        long len = mood < 4 ? frames : 4L * SND_RATE;
-        music_set_mood(mood < 4 ? mood : -1);       /* last: fade out */
+    music_set_style(style);
+    music_set_fight(fight);
+    for (idx = 0; idx <= 5; idx++) {
+        long len = idx < 5 ? frames : 4L * SND_RATE;
+        music_set_mood(order[idx]);
         for (done = 0; done < len; done += 1024) {
             int n = len - done < 1024 ? (int)(len - done) : 1024;
             memset(dry, 0, sizeof dry);
@@ -114,10 +117,13 @@ music_wav(const char *path, int secs)
             measure(&lv, buf, n);
             fwrite(buf, sizeof(short), (size_t)n * 2, fp);
         }
-        print_levels(names[mood], &lv);
+        print_levels(names[idx], &lv);
     }
     fclose(fp);
-    printf("wrote %s: %.0f s of audio in %.2f s CPU\n", path, (double)total / SND_RATE,
+    printf("wrote %s (%s%s): %.0f s of audio in %.2f s CPU\n", path,
+           style == MUSIC_STYLE_GRITTY ? "gritty" : "original",
+           fight ? ", fight" : "",
+           (double)total / SND_RATE,
            (double)(clock() - t0) / CLOCKS_PER_SEC);
     return 0;
 }
@@ -230,8 +236,12 @@ main(int argc, char **argv)
     const char *mode = argc > 2 ? argv[2] : "all";
 
     setvbuf(stdout, NULL, _IONBF, 0);       /* keep progress visible in pipes */
-    if (argc > 2 && strcmp(argv[1], "musicwav") == 0)
-        return music_wav(argv[2], argc > 3 ? atoi(argv[3]) : 45);
+    if (argc > 2 && strcmp(argv[1], "musicwav") == 0) {
+        int secs = argc > 3 ? atoi(argv[3]) : 45;
+        int st = argc > 4 && strcmp(argv[4], "gritty") == 0 ? MUSIC_STYLE_GRITTY : MUSIC_STYLE_ORIGINAL;
+        int ft = argc > 5 && strcmp(argv[5], "fight") == 0;
+        return music_wav(argv[2], secs, st, ft);
+    }
     if (argc > 3 && strcmp(argv[1], "render") == 0)
         return render_session(argv[2], argv[3]);
     if (argc < 2) {

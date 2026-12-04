@@ -100,6 +100,7 @@ static long          amb_countdown;         /* frames to next one-shot */
 static int           amb_volume = 60;       /* 0..100 */
 static int           music_volume = 40;     /* 0..100 */
 static int           music_depth;           /* SND_DEPTH_xxx */
+static int           music_style;           /* SND_STYLE_xxx */
 static int           fx_volume = 100;       /* 0..100, event sounds */
 static unsigned long amb_rng = 0x6C078965UL;
 
@@ -731,6 +732,7 @@ load_all(const char *dir)
     apply_volumes_locked(0);
     acoustics_locked(0);
     music_reset(rng);
+    music_set_style(music_style);
 }
 
 int
@@ -1136,10 +1138,15 @@ snd_load_settings(const char *path)
             snd_set_music_volume(v);
         else if (sscanf(line, " effects = %d", &v) == 1)
             snd_set_effects_volume(v);
-        else if (sscanf(line, " musicdepth = %15s", name) == 1)
+        else if (sscanf(line, " musicdepth = %15s", name) == 1) {
             for (v = 0; v < SND_DEPTHS; v++)
                 if (strcmp(name, snd_music_depth_name(v)) == 0)
                     snd_set_music_depth(v);
+        } else if (sscanf(line, " musicstyle = %15s", name) == 1) {
+            for (v = 0; v < SND_STYLES; v++)
+                if (strcmp(name, snd_music_style_name(v)) == 0)
+                    snd_set_music_style(v);
+        }
     }
     fclose(fp);
     return 1;
@@ -1156,6 +1163,8 @@ snd_save_settings(const char *path)
             master, fx_volume, amb_volume, music_volume);
     fprintf(fp, "# auto, shallow, deep, abyss or depths\nmusicdepth=%s\n",
             snd_music_depth_name(music_depth));
+    fprintf(fp, "# original or gritty\nmusicstyle=%s\n",
+            snd_music_style_name(music_style));
     return fclose(fp) == 0;
 }
 
@@ -1209,6 +1218,16 @@ snd_title_music(void)
 }
 
 void
+snd_music_glitch(float intensity, int bars)
+{
+    if (!running)
+        return;
+    lock();
+    music_glitch(intensity, bars);
+    unlock();
+}
+
+void
 snd_set_music_depth(int depth)
 {
     if (depth < 0 || depth >= SND_DEPTHS)
@@ -1236,6 +1255,36 @@ snd_music_depth_name(int depth)
         "auto", "shallow", "deep", "abyss", "depths"
     };
     return depth >= 0 && depth < SND_DEPTHS ? names[depth] : NULL;
+}
+
+void
+snd_set_music_style(int style)
+{
+    if (style < 0 || style >= SND_STYLES)
+        style = SND_STYLE_ORIGINAL;
+    if (!running) {
+        music_style = style;
+        return;
+    }
+    lock();
+    music_style = style;
+    music_set_style(style);
+    unlock();
+}
+
+int
+snd_get_music_style(void)
+{
+    return music_style;
+}
+
+const char *
+snd_music_style_name(int style)
+{
+    static const char *const names[SND_STYLES] = {
+        "original", "gritty"
+    };
+    return style >= 0 && style < SND_STYLES ? names[style] : NULL;
 }
 
 void

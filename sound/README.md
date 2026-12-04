@@ -324,6 +324,30 @@ and it costs about 0.3% of one core.
 The **Music depth** option holds one of these moods on every level instead
 (see In-game settings).
 
+### Music style: Gritty
+
+A second, grittier industrial soundtrack (`SND_STYLE_GRITTY`, toggled via
+**Music style** in the options menu) parallels all five moods with darker,
+heavier synthesis, syncopated riff motifs, and iron percussion:
+
+| Tier | Mode | Tempo | Lead (`glead_inst`) | Bells (`struck_inst`) | Kit (`ikit_inst`) | Feel |
+|---|---|---|---|---|---|---|
+| title | D phrygian | 78 bpm | FM metallic clang | iron plate | `B.....g.b...S.g.` | brooding pulse + sub-pedal, 25% glitch |
+| shallow | D dorian | 94 bpm | acid saw + sub-square | iron plate | `B..gS..gB.b.S.tT` | driving dark industrial |
+| deep | A aeolian | 82 bpm | detuned fuzz saw | iron plate | `B..tS..bB.g.S.t.` | heavy industrial stomp |
+| abyss | E phrygian | 68 bpm | FM metallic clang | iron bell | `B.....b.S...b.t.` | crushing half-time + sparse glitches |
+| depths | C locrian | 58 bpm | sub-heavy doom fuzz | iron plate | `B..b....S...B...` | doom march + sparse glitches |
+
+Instead of Vessel singing bowls, the gritty harmony (`gpad_inst`) pairs a
+growling Reese sub-bass with heavily driven saw/square chords and a churning
+furnace drone, pumping harder under every beat in combat. The percussion kit
+(`ikit_inst`) replaces the hand drum with an overdriven sub-kick, crunch
+snare, iron-anvil clang and tight metallic rim ticks, and the shaker switches
+to a ring-modulated metallic hi-hat. Its motifs are generated with syncopated
+off-beats, pedal riffs, and angular intervals, and subtle 1-bar bender
+glitches occasionally creep into fights, the abyss and the depths. It runs at
+about 1.3–1.4% of one core.
+
 Chords change every 2 or 4 bars, sometimes with the 7th added. They come from
 a **progression that grows variations of itself** (the idea of a fractal
 sequencer such as Bloom, written afresh):
@@ -431,6 +455,36 @@ felt-struck bowl as each chord goes by. It has no pads, bass or singing bowl.
 The first level's `snd_ambience` takes over at the next bar line. Its peaks
 sit about 6 dB under the shallow music, and it costs about 0.9% of a core.
 
+### Glitches (the bender)
+
+The music's finished output, reverb and all, goes through `bender.c`. That's
+a beat-clocked buffer in the spirit of a data-bending glitch module, written
+from scratch here. On each beat (or every second one) it takes the beat just
+played and plays it back in slices:
+
+- **repeats:** the capture is cut into 2^n slices and the reader loops the
+  one it's on (a stutter on the grid);
+- **bend:** an odd playback rate for the capture: an octave or a fifth up or
+  down, backwards, or a tape-stop glide;
+- **break:** extra slicing, jumps to random slices, and on the heavy side
+  only the front of each slice heard;
+- **freeze:** the buffer stops taking the music and keeps chewing what it has.
+
+The wet signal then goes through a corruption: **decimate** (fewer bits,
+held samples), **destroy** (exponential fuzz, levelled to the music) or
+**filter** (a sweeping DJ low or high pass). During a glitch the corruption
+is rerolled on 55% of beats: another effect, a new strength, or (a quarter
+of the time) none, leaving the bare stutter. Slice ends fade over 2 ms,
+and the mix glides in and out over 30 ms.
+
+`music_glitch(intensity, bars)` rolls all of that at random for a bar or
+two, from a light stutter at 0 to the lot at 1. The game can call it as
+`snd_music_glitch(intensity, bars)`. The title mood rolls one on its own at
+20% per bar, so measured offline about 8 glitches and 35 s of glitching in
+2 minutes. A mood change ends a glitch. Measured offline, the corruptions at
+full tilt run from -17 dB (high pass) to level with the clean music, with no
+NaNs, and the whole title costs about 1% of a core.
+
 ### Singing bowls
 
 The bowls are the author's **Vessel** physical model (`vessel/`, from the
@@ -461,14 +515,15 @@ Without them the music costs about 1%; with them, about 7%.
 The options screen (`O`) has four sliders at the bottom: **Master volume**
 (scales everything), **Effects volume** (game event sounds), **Ambience
 volume** and **Music volume**, then **Music depth**: `Auto` (follow the
-dungeon) or `Shallow`, `Deep`, `Abyss` or `Depths` held on every level.
-Clicking it, or Enter, steps to the next one. It is heard from the next bar.
+dungeon) or `Shallow`, `Deep`, `Abyss` or `Depths` held on every level, and
+**Music style**: `Original` or `Gritty`.
+Clicking either, or Enter, steps to the next one. It is heard from the next bar.
 On the Windows screen the options are a menu.
 Click an option to change it. A slider follows a click or a drag on its bar,
 or the mouse wheel over it; sliders take no keys. "Save file" opens the Save
 As dialog. Changes are heard immediately. They're saved to `rogue-sound.ini`
 in `Documents\Rogue` and loaded at startup.
-`ROGUEOPTS=volume=60,effects=90,ambience=40,music=30,musicdepth=deep` also
+`ROGUEOPTS=volume=60,effects=90,ambience=40,music=30,musicdepth=deep,musicstyle=gritty` also
 works and wins over the file.
 
 ## Integration (done)
